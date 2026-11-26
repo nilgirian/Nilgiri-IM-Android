@@ -1,42 +1,101 @@
 package net.nilgiri.imclient.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.SessionUiState
+import net.nilgiri.imclient.ui.components.RevealablePasswordField
+import net.nilgiri.imclient.ui.terminal.Ansi
+import net.nilgiri.imclient.ui.terminal.TranscriptRenderer
+import net.nilgiri.imclient.ui.terminal.TranscriptRow
+import net.nilgiri.imclient.ui.theme.ChromeBar
 import net.nilgiri.imclient.ui.theme.NilgiriBlack
+import net.nilgiri.imclient.ui.theme.NilgiriError
+import net.nilgiri.imclient.ui.theme.NilgiriMuted
+import net.nilgiri.imclient.ui.theme.PanelButton
 import net.nilgiri.imclient.ui.theme.TerminalFont
 import net.nilgiri.imclient.ui.theme.TerminalInk
 
-private val csi = Regex("\u001B\\[[0-9;]*[A-Za-z]")
+/** Transcript width in terminal columns, as on iOS. */
+private const val TRANSCRIPT_COLUMNS = 80
+
+/** Rows whose bottom is within this much of the viewport bottom count as "at the bottom" (iOS: 80pt). */
+private val BOTTOM_SLACK = 80.dp
 
 /**
- * Interim play screen: plain transcript rows (ANSI stripped), a command line,
- * and Enter / Quit while the welcome menu is up. The ANSI renderer and the
- * full welcome menu replace this next.
+ * The play screen: ANSI transcript on a black terminal surface, the command
+ * bar, and the welcome menu while the game shows it. Port of iOS
+ * `TranscriptView`.
  */
 @Composable
 fun TranscriptScreen(
@@ -44,11 +103,6 @@ fun TranscriptScreen(
     session: ImSessionManager,
     modifier: Modifier = Modifier,
 ) {
-    var command by rememberSaveable { mutableStateOf("") }
-    val listState = rememberLazyListState()
-    LaunchedEffect(state.lines.size) {
-        if (state.lines.isNotEmpty()) listState.scrollToItem(state.lines.lastIndex)
-    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -56,40 +110,427 @@ fun TranscriptScreen(
             .safeDrawingPadding()
             .imePadding(),
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(state.character ?: "IM", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            TextButton(onClick = { session.logout(closeMud = false) }) { Text("Park") }
-            TextButton(onClick = { session.logout(closeMud = true) }) { Text("Unlink") }
+        TranscriptTopBar(state, session)
+        Transcript(
+            state = state,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        )
+        if (state.atMenu) {
+            GameMenuPanel(state, session)
+        } else {
+            CommandBar(state, session)
         }
-        Text(state.status, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 8.dp))
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().padding(8.dp)) {
-            items(state.lines, key = { it.id }) { line ->
+    }
+}
+
+@Composable
+private fun TranscriptTopBar(state: SessionUiState, session: ImSessionManager) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Surface(color = ChromeBar) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    text = line.text.replace(csi, ""),
-                    color = TerminalInk,
-                    fontFamily = TerminalFont,
-                    fontSize = 12.sp,
+                    text = state.character ?: state.name.ifEmpty { "Nilgiri" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = state.status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NilgiriMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        if (state.atMenu) {
-            Row(Modifier.padding(8.dp)) {
-                TextButton(onClick = { session.chooseMenu("1") }) { Text("Enter the game") }
-                TextButton(onClick = { session.chooseMenu("0") }) { Text("Quit") }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Session options", tint = Color.White)
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Park and sign out") },
+                        onClick = {
+                            menuOpen = false
+                            session.logout(closeMud = false)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Unlink (close game session)") },
+                        onClick = {
+                            menuOpen = false
+                            session.logout(closeMud = true)
+                        },
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun Transcript(state: SessionUiState, modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier) {
+        // Same sizing rule as iOS: 80 monospaced columns fill the width.
+        val fontDp = ((maxWidth.value - 16f) / TRANSCRIPT_COLUMNS / 0.62f).coerceAtLeast(8f)
+        val fontSize: TextUnit = with(density) { fontDp.dp.toSp() }
+
+        // Seqs are per session, so a new character gets a fresh colour cache.
+        val renderer = remember(state.character) { TranscriptRenderer() }
+        val rows = remember(renderer, state.lines) { renderer.render(state.lines, TRANSCRIPT_COLUMNS) }
+
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        val slackPx = with(density) { BOTTOM_SLACK.roundToPx() }
+
+        // Follow new output only while the reader is at the bottom. Updated
+        // when a scroll settles, so a row arriving mid-layout cannot flip it.
+        var follow by remember { mutableStateOf(true) }
+        var unseen by remember { mutableIntStateOf(0) }
+        LaunchedEffect(listState) {
+            snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+                if (!scrolling) {
+                    follow = listState.isNearBottom(slackPx)
+                    if (follow) unseen = 0
+                }
+            }
+        }
+        val lastKey = rows.lastOrNull()?.key
+        LaunchedEffect(lastKey) {
+            if (rows.isEmpty()) return@LaunchedEffect
+            if (follow) {
+                listState.scrollToItem(rows.lastIndex)
+            } else {
+                unseen++
+            }
+        }
+
+        SelectionContainer {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(rows, key = { it.key }, contentType = { it::class }) { row ->
+                    when (row) {
+                        is TranscriptRow.Mud -> Text(
+                            text = row.text,
+                            color = Color(Ansi.INK),
+                            fontFamily = TerminalFont,
+                            fontSize = fontSize,
+                            softWrap = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        is TranscriptRow.Separator -> SeparatorRow(row.stamp)
+                    }
+                }
+            }
+        }
+
+        if (!follow && rows.isNotEmpty()) {
+            val jump: () -> Unit = {
+                scope.launch {
+                    listState.scrollToItem(rows.lastIndex)
+                    follow = true
+                    unseen = 0
+                }
+            }
+            if (unseen > 0) {
+                ExtendedFloatingActionButton(
+                    onClick = jump,
+                    containerColor = PanelButton,
+                    contentColor = Color.White,
+                    icon = { Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null) },
+                    text = { Text("New lines") },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp),
+                )
+            } else {
+                SmallFloatingActionButton(
+                    onClick = jump,
+                    containerColor = PanelButton,
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(12.dp),
+                ) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Scroll to the newest line")
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListState.isNearBottom(slackPx: Int): Boolean {
+    val info = layoutInfo
+    val last = info.visibleItemsInfo.lastOrNull() ?: return true
+    if (last.index < info.totalItemsCount - 1) return false
+    return last.offset + last.size <= info.viewportEndOffset + slackPx
+}
+
+/** Local disconnect divider: a rule, the stamp in caption type, a rule. */
+@Composable
+private fun SeparatorRow(stamp: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+    ) {
+        HorizontalDivider(Modifier.weight(1f), color = NilgiriMuted)
+        Text(
+            text = stamp,
+            style = MaterialTheme.typography.labelSmall,
+            color = NilgiriMuted,
+            textAlign = TextAlign.Center,
+        )
+        HorizontalDivider(Modifier.weight(1f), color = NilgiriMuted)
+    }
+}
+
+/**
+ * Command line: send on IME Send or the button. Up/Down (buttons or a
+ * hardware keyboard's arrows) walk this session's command history; a
+ * half-typed line is kept as the draft below the newest entry.
+ */
+@Composable
+private fun CommandBar(state: SessionUiState, session: ImSessionManager) {
+    var field by remember { mutableStateOf(TextFieldValue("")) }
+    // -1 means the draft line, else an index into commandHistory.
+    var historyIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var draft by rememberSaveable { mutableStateOf("") }
+    val history = state.commandHistory
+
+    fun show(text: String) {
+        field = TextFieldValue(text, selection = TextRange(text.length))
+    }
+
+    fun recallOlder() {
+        if (history.isEmpty()) return
+        if (historyIndex == -1) {
+            draft = field.text
+            historyIndex = history.lastIndex
+        } else if (historyIndex > 0) {
+            historyIndex--
+        }
+        show(history[historyIndex.coerceIn(0, history.lastIndex)])
+    }
+
+    fun recallNewer() {
+        if (historyIndex == -1) return
+        if (historyIndex < history.lastIndex) {
+            historyIndex++
+            show(history[historyIndex])
         } else {
+            historyIndex = -1
+            show(draft)
+        }
+    }
+
+    fun send() {
+        val text = field.text
+        if (text.isBlank()) return
+        session.submitCommand(text)
+        historyIndex = -1
+        draft = ""
+        show("")
+    }
+
+    Surface(color = ChromeBar) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+        ) {
+            IconButton(onClick = ::recallOlder, enabled = history.isNotEmpty()) {
+                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous command", tint = Color.White)
+            }
+            IconButton(onClick = ::recallNewer, enabled = historyIndex != -1) {
+                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next command", tint = Color.White)
+            }
             OutlinedTextField(
-                value = command,
-                onValueChange = { command = it },
-                singleLine = true,
-                label = { Text("Command") },
-                modifier = Modifier.fillMaxWidth().padding(8.dp),
-                trailingIcon = {
-                    TextButton(onClick = {
-                        session.submitCommand(command)
-                        command = ""
-                    }) { Text("Send") }
+                value = field,
+                onValueChange = {
+                    field = it
+                    if (historyIndex != -1 && it.text != history.getOrNull(historyIndex)) historyIndex = -1
                 },
+                singleLine = true,
+                placeholder = { Text("Command", fontFamily = TerminalFont) },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TerminalFont, color = TerminalInk),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Send,
+                ),
+                keyboardActions = KeyboardActions(onSend = { send() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = TerminalInk,
+                    unfocusedTextColor = TerminalInk,
+                    cursorColor = TerminalInk,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.DirectionUp -> {
+                                recallOlder()
+                                true
+                            }
+                            Key.DirectionDown -> {
+                                recallNewer()
+                                true
+                            }
+                            Key.Enter, Key.NumPadEnter -> {
+                                send()
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+            )
+            IconButton(onClick = ::send, enabled = field.text.isNotBlank()) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White)
+            }
+        }
+    }
+}
+
+/**
+ * Welcome menu: Enter the game (`1`), Change password (`POST /password`),
+ * and Quit (`0`, which unlinks). Port of iOS `GameMenuPanel`.
+ */
+@Composable
+private fun GameMenuPanel(state: SessionUiState, session: ImSessionManager) {
+    var changing by rememberSaveable { mutableStateOf(false) }
+    Surface(color = ChromeBar) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            if (changing) {
+                ChangePasswordForm(session = session, onDone = { changing = false })
+            } else {
+                Button(
+                    onClick = { session.chooseMenu("1") },
+                    enabled = !state.menuBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = PanelButton, contentColor = Color.White),
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth(),
+                ) {
+                    Text("Enter the game", fontWeight = FontWeight.SemiBold)
+                    if (state.menuBusy) {
+                        Spacer(Modifier.size(8.dp))
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    TextButton(onClick = { changing = true }, enabled = !state.menuBusy) {
+                        Text("Change password")
+                    }
+                    TextButton(onClick = { session.chooseMenu("0") }, enabled = !state.menuBusy) {
+                        Text("Quit")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangePasswordForm(session: ImSessionManager, onDone: () -> Unit) {
+    var current by remember { mutableStateOf("") }
+    var new by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val filled = current.isNotEmpty() && new.isNotEmpty() && confirm.isNotEmpty()
+
+    fun submit() {
+        if (busy) return
+        if (current.isEmpty() || new.isEmpty()) {
+            error = "Enter the current and new password."
+            return
+        }
+        if (new != confirm) {
+            error = "New passwords do not match."
+            return
+        }
+        error = null
+        busy = true
+        session.changePassword(current, new) { message ->
+            busy = false
+            if (message == null) onDone() else error = message
+        }
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth(),
+    ) {
+        Text("Change password", style = MaterialTheme.typography.titleMedium, color = Color.White)
+        RevealablePasswordField(
+            value = current,
+            onValueChange = { current = it },
+            label = "Current password",
+            enabled = !busy,
+            imeAction = ImeAction.Next,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        RevealablePasswordField(
+            value = new,
+            onValueChange = { new = it },
+            label = "New password",
+            enabled = !busy,
+            imeAction = ImeAction.Next,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        RevealablePasswordField(
+            value = confirm,
+            onValueChange = { confirm = it },
+            label = "Confirm new password",
+            enabled = !busy,
+            imeAction = ImeAction.Done,
+            onImeAction = { if (filled) submit() },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        error?.let {
+            Text(it, color = NilgiriError, style = MaterialTheme.typography.bodyMedium)
+        }
+        Row(
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            TextButton(onClick = onDone, enabled = !busy) { Text("Cancel") }
+            Spacer(Modifier.size(8.dp))
+            ProgressButton(
+                label = "Change",
+                busy = busy,
+                enabled = !busy && filled,
+                onClick = ::submit,
             )
         }
     }
