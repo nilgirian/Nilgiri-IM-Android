@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import net.nilgiri.imclient.data.network.ImClient
+import net.nilgiri.imclient.data.network.ImApiClient
 import net.nilgiri.imclient.data.network.ImServer
 
 enum class SessionDestination {
@@ -19,7 +19,7 @@ enum class SessionDestination {
  * Those behaviors land in later PRs; this type only drives the navigation shell.
  */
 class ImSessionViewModel(
-    val client: ImClient = ImClient(),
+    val client: ImApiClient = ImApiClient(),
 ) : ViewModel() {
     private val _destination = MutableStateFlow(SessionDestination.Login)
     val destination: StateFlow<SessionDestination> = _destination.asStateFlow()

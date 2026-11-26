@@ -18,12 +18,6 @@ object ImServer {
     const val CONTENT_TYPE_JSON = "application/json"
     const val BEARER_PREFIX = "Bearer "
 
-    /** SSE `data: ` lines carry a [net.nilgiri.imclient.data.model.LineDto]. */
-    const val SSE_DATA_PREFIX = "data: "
-
-    /** SSE comment `: {"menu":true|false}` or `{"state":"menu"|"playing"}`. */
-    const val SSE_COMMENT_PREFIX = ":"
-
     fun bearer(token: String): String = "$BEARER_PREFIX$token"
 
     fun url(path: String): String = BASE_URL.trimEnd('/') + path
