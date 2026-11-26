@@ -6,7 +6,7 @@ This repository is the Android port of the iOS app in [`nilgirian/Nilgiri-IM-Cli
 
 The app does not talk to the game over telnet. It connects over HTTPS to the Nilgiri IM server at `https://nilgiri.net/im`, which keeps the game session alive. The IM server is part of the game's server code, which is not public.
 
-The app is Kotlin + Jetpack Compose + Material 3. **Milestone 1 (playable core) is in place:** login and parked-session resume, character creation, the ANSI transcript with the command bar and welcome menu, the live SSE stream with the since-poll fallback, and park/unpark on background/foreground. Behavior and copy follow the iOS client closely so the two apps feel the same.
+The app is Kotlin + Jetpack Compose + Material 3. **Milestone 1 (playable core) is in place:** login and parked-session resume, character creation, the ANSI transcript with the command bar and welcome menu, the live SSE stream with the since-poll fallback, and park/unpark on background/foreground. **Milestone 2 (multi-character and vitals) is in place:** up to six characters with a picker, per-character sessions and vitals, the HMV header, death and XP/level flashes, compass exit chips, and each character's grey last command. Behavior and copy follow the iOS client closely so the two apps feel the same.
 
 ## Target hardware
 
@@ -67,18 +67,29 @@ The iOS app is a single `IMSession` (`ObservableObject`) plus SwiftUI screens. T
 | `NilgiriIMApp` / `RootView` | `NilgiriImApplication`, `MainActivity`, `NilgiriImApp` | App entry, dark Material 3 shell, state-driven root screen, outage alert, process lifecycle |
 | `LoginView` | `ui/screens/LoginScreen` | Name, password, Enter Nilgiri / Resume parked session, Create new character |
 | `CharacterCreateView` | `ui/screens/CharacterCreateScreen` | Name + email, then the create-step wizard (choices, text, confirm, emailed password) |
-| `TranscriptView` | `ui/screens/TranscriptScreen` | ANSI transcript, disconnect separators, follow-at-bottom + New lines button, command bar with history |
+| `TranscriptView` | `ui/screens/TranscriptScreen` | ANSI transcript, disconnect separators, follow-at-bottom + New lines button, HMV name bar, command bar with history and the grey last command |
+| `CharacterPickerSheet` | `ui/screens/CharacterPicker` | Switch characters, add one (up to six), locked choose-a-character sheet after an unlink |
+| `ActionPanel` compass, death / award flashes | `ui/screens/PlayOverlays` | N S W E U D chips from the room's exit listing; red death and yellow +XP / LEVEL! flashes |
+| `HMVPrompt`, `RoomExitScan`, `CommunicationCommand`, canonical-name reader | `data/game/*` | Prompt parse and strip, death / award / alarm lines, exit listings, speech detection, the game's spelling of the login name |
+| `KeyboardHidePreferences` (keep last command only, for now) | `data/local/CharacterPreferences` | Per-character play switches |
 | `GameMenuPanel` | `GameMenuPanel` in `TranscriptScreen` | Enter the game (`1`), Change password (`POST /password`), Quit (`0`) |
 | `Ansi.swift` | `ui/terminal/Ansi`, `AnsiText`, `TranscriptRenderer` | SGR parser, 80-column wrap, links, colour carried across rows |
 | `IMSession` | `session/ImSessionManager` + `SessionUiState` | Login, resume, re-login, park, stream, poll, transcript buffer, menu, creation |
 | `Models.swift` | `data/model/ImModels.kt`, `JsonFields.kt` | Login, since, lines, create steps, outage and device-limit decoding |
 | `IMSession` HTTP/SSE | `data/network/ImServer`, `ImApiClient` | Endpoints, OkHttp calls, SSE read straight off `ResponseBody.source()` |
 | `SessionSecrets` (Keychain) | `data/local/SessionSecrets` | Per-character token, session id, password; AES-256-GCM key in the Android Keystore |
-| UserDefaults | `data/local/SessionStore` | Name, active character, last seq, disconnect marker, open creation id |
-| `KeyboardSettingsDrawer`, `ActionSlotsDrawer`, `CharacterPickerSheet` | not yet | See the roadmap |
+| UserDefaults | `data/local/SessionStore` | Name, active character, roster, display names, per-character last seq / vitals / disconnect marker, open creation id |
+| `KeyboardSettingsDrawer`, `ActionSlotsDrawer` | not yet | See the roadmap |
 | `PushRegistration` / APNs | not yet | FCM needs a server-side bind first |
 
-Root screen follows the iOS `RootView` rule: signed in → transcript; creating → character creation; otherwise login.
+Root screen follows the iOS `RootView` rule: adding a character → login or creation over the play screen; signed in or choosing a character → transcript; creating → character creation; otherwise login.
+
+Multi-character and vitals (Milestone 2, iOS `main` plus PR #181 and PR #182):
+
+- **Characters:** up to six. Each held character keeps its own session, transcript, history, seq, vitals and header sequence, so switching is instant. Unlinking one falls back to the only other character, a locked picker when there are several, or login when none are left. Counts come from login (`deviceCount` / `deviceLimit`) and `GET /characters`.
+- **Vitals (PR #182):** the `<Nh Nm Nv>` prompt is stripped from the transcript and drives the yellow HMV name bar. A header only replaces one from an equal or newer line seq (strictly newer when clearing), each character keeps its own vitals and sequence, a saved DEAD header is never shown as current, and the entry backlog after a reentry cannot adopt a stale death.
+- **Flashes and exits:** the death banner (debounced 2.5 s) and queued +N XP! / LEVEL! pulses hold 2 s then fade, as on iOS. The room's exit listing lights the compass chips: closed doors are dimmed and inert, dark exits are outlined and still send.
+- **Last command (PR #181):** each character remembers its last typed non-communication line (memory only). While that character's *Keep last command* switch is on (overflow menu for now, default off), it shows grey in the empty field and Send repeats it. Compass taps do not change it, and it never leaks to another character.
 
 Lifecycle (`ProcessLifecycleOwner`, port of `sceneWentBackground` / `sceneBecameActive`):
 
@@ -168,14 +179,21 @@ Done (Milestone 1, playable core):
 4. ANSI transcript, command bar with history, welcome menu.
 5. Live SSE stream, since-poll fallback, lifecycle park/unpark, badge reset.
 
-Next:
+Done (Milestone 2, multi-character and vitals):
 
-6. **Multi-character** — up to six characters on a device, picker, `POST /device` / `POST /active` / `GET /characters`.
-7. **Vitals and chrome** — HMV header, death banner, XP/level pulses, room-exit listing, word highlight.
-8. **Action slots and hot buttons** — port `ActionSlots` / `HotButton`.
-9. **Keyboard settings and Matrix Mode** — per-character switches from `KeyboardPreferences`.
-10. **Push notifications** — FCM + `POST_NOTIFICATIONS`. The current `/device` body is APNs-oriented (`environment`: sandbox/production); confirm server support for Android tokens before wiring this.
-11. **Tab M8 polish** — 1280×800 landscape/portrait layout, density, and memory use on 3 GB RAM.
+6. **Multi-character** — up to six characters, picker, add / switch / unlink with fallback, `POST /active`, `GET /characters`.
+7. **Vitals and chrome** — HMV header with the PR #182 sequence gate, death banner, XP/level pulses, compass exit chips, per-character grey last command (PR #181).
+
+Next (Milestone 3):
+
+8. **Action slots and hot buttons** — port `ActionSlots` / `HotButton` (with PR #184).
+9. **Keyboard settings and Matrix Mode** — per-character switches from `KeyboardPreferences`; *Keep last command* moves there.
+10. **Splash** — PR #183.
+11. **Tab M8 polish** — 1280×800 landscape/portrait layout, density, word highlight, resume reveal, and memory use on 3 GB RAM.
+
+Paused:
+
+12. **Push notifications** — FCM + `POST_NOTIFICATIONS` + `POST /device`. The current `/device` body is APNs-oriented (`environment`: sandbox/production); on hold until server support for Android tokens is coordinated.
 
 ## Reporting problems
 
