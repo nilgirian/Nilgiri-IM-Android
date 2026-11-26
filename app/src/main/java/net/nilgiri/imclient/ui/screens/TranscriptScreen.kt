@@ -3,6 +3,7 @@ package net.nilgiri.imclient.ui.screens
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -67,6 +68,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
@@ -126,6 +128,11 @@ fun TranscriptScreen(
     launchSplashVisible: Boolean = false,
 ) {
     val keyboardDrawer = rememberEdgeDrawerState()
+    // iOS keeps the direction row folded away until an upward swipe on the
+    // input bar, which also leaves the log more room on a short landscape
+    // screen. Leaving the game for the welcome menu folds it again.
+    var compassShown by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.atMenu) { if (state.atMenu) compassShown = false }
     val actionDrawer = rememberEdgeDrawerState()
     val context = LocalContext.current
     val menu = remember { ActionMenuStore(context) }
@@ -190,6 +197,8 @@ fun TranscriptScreen(
                 session = session,
                 onOpenKeyboardSettings = keyboardDrawer::open,
                 onOpenActions = actionDrawer::open,
+                compassShown = compassShown,
+                onToggleCompass = { compassShown = !compassShown },
             )
             Box(
                 modifier = Modifier
@@ -222,13 +231,35 @@ fun TranscriptScreen(
             if (state.atMenu) {
                 GameMenuPanel(state, session)
             } else {
-                Surface(color = ChromeBar) {
+                Surface(
+                    color = ChromeBar,
+                    modifier = Modifier.pointerInput(Unit) {
+                        // Up past 30 dp toggles the compass; any downward swipe
+                        // folds it and drops the keyboard (iOS input bar).
+                        var total = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { total = 0f },
+                            onDragEnd = {
+                                if (total < -30.dp.toPx()) {
+                                    compassShown = !compassShown
+                                } else if (total > 0f) {
+                                    keyboard?.hide()
+                                    focusManager.clearFocus()
+                                    compassShown = false
+                                }
+                            },
+                        ) { _, dy -> total += dy }
+                    },
+                ) {
                     Column {
-                        CompassRow(
-                            exits = state.roomExits,
-                            onSend = session::sendDirect,
-                            hideLabels = settings.hideHotButtonLabels,
-                        )
+                        if (compassShown) {
+                            CompassRow(
+                                exits = state.roomExits,
+                                onSend = session::sendDirect,
+                                hideLabels = settings.hideHotButtonLabels,
+                            )
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                        }
                         CommandBar(
                             state = state,
                             session = session,
@@ -269,6 +300,8 @@ private fun TranscriptTopBar(
     session: ImSessionManager,
     onOpenKeyboardSettings: () -> Unit,
     onOpenActions: () -> Unit,
+    compassShown: Boolean,
+    onToggleCompass: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Surface(color = ChromeBar) {
@@ -303,6 +336,13 @@ private fun TranscriptTopBar(
                         },
                     )
                     if (!state.atMenu) {
+                        DropdownMenuItem(
+                            text = { Text(if (compassShown) "Hide compass" else "Show compass") },
+                            onClick = {
+                                menuOpen = false
+                                onToggleCompass()
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("Action buttons") },
                             onClick = {

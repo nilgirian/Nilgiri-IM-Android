@@ -43,7 +43,7 @@ import net.nilgiri.imclient.ui.theme.NilgiriImTheme
  * sits above every screen.
  */
 @Composable
-fun NilgiriImApp(session: ImSessionManager) {
+fun NilgiriImApp(session: ImSessionManager, onLightSystemBars: (Boolean) -> Unit = {}) {
     val state by session.state.collectAsStateWithLifecycle()
 
     // Port of iOS `CharacterPreferenceScope`: the left-card switches belong to
@@ -70,6 +70,7 @@ fun NilgiriImApp(session: ImSessionManager) {
             showSplash = false
         }
     }
+    LaunchedEffect(showSplash) { onLightSystemBars(showSplash) }
 
     NilgiriImTheme(matrix = settings.matrixMode) {
         Surface(
