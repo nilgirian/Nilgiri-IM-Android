@@ -6,7 +6,7 @@ This repository is the Android port of the iOS app in [`nilgirian/Nilgiri-IM-Cli
 
 The app does not talk to the game over telnet. It connects over HTTPS to the Nilgiri IM server at `https://nilgiri.net/im`, which keeps the game session alive. The IM server is part of the game's server code, which is not public.
 
-This first commit is a Kotlin + Jetpack Compose + Material 3 scaffold. Screens are placeholders. The HTTP/SSE contract, package name, and navigation shell are taken from the iOS client so later PRs can port behavior without rediscovering the protocol.
+The app is Kotlin + Jetpack Compose + Material 3. **Milestone 1 (playable core) is in place:** login and parked-session resume, character creation, the ANSI transcript with the command bar and welcome menu, the live SSE stream with the since-poll fallback, and park/unpark on background/foreground. Behavior and copy follow the iOS client closely so the two apps feel the same.
 
 ## Target hardware
 
@@ -27,7 +27,7 @@ Compose BOM is pinned to `2026.06.01`. Compose 1.12 / BOM `2026.08.00` and later
 ## Building
 
 - Android Studio (recommended) or the Gradle wrapper, with JDK 17
-- Android SDK 35 installed in the IDE (this bootstrap was written on a machine without the Android SDK, so it has not been compiled here)
+- Android SDK 35 installed in the IDE. The code is written on a machine without the Android SDK: every source file is compile-checked with Kotlin 2.2.21 against the Compose 1.11.4 / Material 3 1.4.0 artifacts from BOM `2026.06.01` plus Android API stand-ins, but the first full Gradle build happens in Android Studio
 - Open this folder, let Gradle sync, and run the `app` configuration on an emulator or a device
 
 ### Gradle wrapper
@@ -64,37 +64,30 @@ The iOS app is a single `IMSession` (`ObservableObject`) plus SwiftUI screens. T
 
 | iOS | Android (this tree) | Role |
 | --- | --- | --- |
-| `NilgiriIMApp` / `RootView` | `NilgiriImApp` / `MainActivity` | App entry, dark Material 3 shell, navigation |
-| `LoginView` | `ui/screens/LoginScreen` | Name, password, enter / resume, create |
-| `CharacterCreateView` | `ui/screens/CharacterCreateScreen` | Name + email, then create-step wizard |
-| `TranscriptView` | `ui/screens/TranscriptScreen` | Game transcript, command bar, welcome menu, drawers |
-| `GameMenuPanel` | placeholder on the transcript | Enter the game (`1`), change password, quit (`0`) |
-| `KeyboardSettingsDrawer` | placeholder | Per-character keyboard / matrix / hot-button switches |
-| `ActionSlotsDrawer` | placeholder | Custom action shortcuts and hot buttons |
-| `CharacterPickerSheet` | placeholder | Switch among up to 6 characters on this device |
-| `IMSession` | `ui/session/ImSessionViewModel` (shell only) | Session, transcript buffer, park, stream, poll |
-| `Models.swift` | `data/model/ImModels.kt` | Login, since, lines, create steps, device roster |
-| `IMSession` HTTP/SSE | `data/network/ImServer` + `ImClient` | Endpoints, OkHttp, OkHttp SSE |
-| `SessionSecrets` (Keychain) | `data/local/SessionSecrets` (skeleton) | Per-character token, session id, password |
-| `PushRegistration` / APNs | not scaffolded | iOS binds an APNs token via `POST /device` |
-| `Ansi.swift` | not scaffolded | ANSI color rendering for transcript lines |
-| `Theme.swift` / Matrix Mode | `ui/theme` | Dark chrome; green accent reserved for Matrix Mode |
-| UserDefaults / iCloud KVS | DataStore Preferences (dependency only) | Non-secret prefs (roster, last seq, switches) |
+| `NilgiriIMApp` / `RootView` | `NilgiriImApplication`, `MainActivity`, `NilgiriImApp` | App entry, dark Material 3 shell, state-driven root screen, outage alert, process lifecycle |
+| `LoginView` | `ui/screens/LoginScreen` | Name, password, Enter Nilgiri / Resume parked session, Create new character |
+| `CharacterCreateView` | `ui/screens/CharacterCreateScreen` | Name + email, then the create-step wizard (choices, text, confirm, emailed password) |
+| `TranscriptView` | `ui/screens/TranscriptScreen` | ANSI transcript, disconnect separators, follow-at-bottom + New lines button, command bar with history |
+| `GameMenuPanel` | `GameMenuPanel` in `TranscriptScreen` | Enter the game (`1`), Change password (`POST /password`), Quit (`0`) |
+| `Ansi.swift` | `ui/terminal/Ansi`, `AnsiText`, `TranscriptRenderer` | SGR parser, 80-column wrap, links, colour carried across rows |
+| `IMSession` | `session/ImSessionManager` + `SessionUiState` | Login, resume, re-login, park, stream, poll, transcript buffer, menu, creation |
+| `Models.swift` | `data/model/ImModels.kt`, `JsonFields.kt` | Login, since, lines, create steps, outage and device-limit decoding |
+| `IMSession` HTTP/SSE | `data/network/ImServer`, `ImApiClient` | Endpoints, OkHttp calls, SSE read straight off `ResponseBody.source()` |
+| `SessionSecrets` (Keychain) | `data/local/SessionSecrets` | Per-character token, session id, password; AES-256-GCM key in the Android Keystore |
+| UserDefaults | `data/local/SessionStore` | Name, active character, last seq, disconnect marker, open creation id |
+| `KeyboardSettingsDrawer`, `ActionSlotsDrawer`, `CharacterPickerSheet` | not yet | See the roadmap |
+| `PushRegistration` / APNs | not yet | FCM needs a server-side bind first |
 
-Navigation follows the iOS `RootView` rule:
+Root screen follows the iOS `RootView` rule: signed in → transcript; creating → character creation; otherwise login.
 
-- no session token → login
-- `creating` → character creation
-- token present, or choosing a character → transcript
+Lifecycle (`ProcessLifecycleOwner`, port of `sceneWentBackground` / `sceneBecameActive`):
 
-Lifecycle to port later, from the iOS app:
+- **Background:** mark the disconnect point, stop the stream and poll, and `POST /park {"parked":true}` so the IM server keeps the MUD session and can push. Parking on the welcome menu unlinks (the server answers `{closed:true}`), and character creation is cancelled unless the emailed-password step is up.
+- **Foreground:** `POST /park {"parked":false}`, catch up with `GET /since/{seq}`, reopen the SSE stream (1 s → 30 s backoff on drops), and `POST /badge/reset`.
+- **Launch:** resume the stored bearer with `GET /since`, fall back to one password re-login, then claim active and unpark.
+- **Logout:** Park and sign out keeps the stored pair (Resume parked session); Unlink sends `POST /close`.
 
-- On background, park the character (`POST /park` with `{"parked":true}`) so the IM server keeps the MUD session and can push.
-- On foreground, resume with `GET /since/{seq}` and unpark, then open the SSE stream.
-- A bearer token does not expire. Prefer catch-up (`GET /since`) and unpark before logging in again.
-- Logout can park and keep the Keychain pair (resume later) or `POST /close` to unlink and end the MUD session.
-
-Secrets must not go in plain DataStore. The iOS client keeps `token`, `sessionId`, and `password` in the Keychain, one slot per character (`token.<slug>`, and so on). Android should use the Keystore (for example EncryptedSharedPreferences) in a later PR.
+Secrets are never in plain preferences: the token, session id, and password are encrypted per character (`token.<slug>` and so on, as on iOS) with an AES key that lives in the Android Keystore. `allowBackup` is off so ciphertext is never restored onto a device without its key.
 
 ## imserver HTTP and SSE contract
 
@@ -161,27 +154,28 @@ JSON `Content-Type` is `application/json`. Authenticated session calls send `Aut
 
 ## Standing workflow
 
-This bootstrap was pushed directly to `main` so the repository could exist. After this commit:
-
-- All feature and fix work goes through pull requests.
-- Do not auto-merge. PRs wait for review and an explicit merge.
+- Commit directly to `main` (no pull requests for this repository, per the 2026-11-26 rule). Keep commits small and focused.
 - Do not rewrite published `main` history.
-- Git commits must use the GitHub noreply author already used on `Nilgiri-IM-Client` (`nilgirian` and the `users.noreply.github.com` address). Never put a personal email in commits, code, or documentation.
+- Git commits must use the GitHub noreply author (`nilgirian <13307433+nilgirian@users.noreply.github.com>`). Never put a personal email in commits, code, or documentation.
 
-## Porting roadmap (recommended PR order)
+## Roadmap
 
-1. **HTTP client and errors** — Perform the requests in `ImClient`, decode the models (including create-step `info`/`options` flexibility), and map outages, 401, and the device limit.
-2. **Login and session restore** — Password login, Keystore-backed secrets, roster in DataStore, resume via `GET /since` then unpark.
-3. **Character creation** — Name/email form, step wizard, `DELETE` on cancel (except during the emailed-password step).
-4. **Transcript + ANSI** — Port line buffering, disconnect separators, and `Ansi.swift` color rendering.
-5. **Live stream + park** — SSE `EventSource`, 2-second since poll, process lifecycle park/unpark, badge reset.
-6. **Welcome menu** — Enter the game, change password, quit/unlink.
-7. **Multi-character** — Up to six characters, picker, `POST /device` / `POST /active` / `GET /characters`.
-8. **Vitals and chrome** — HMV header, death banner, XP/level pulses, room-exit listing, word highlight.
-9. **Action slots and hot buttons** — Port `ActionSlots` / `HotButton` and the command bar.
-10. **Keyboard and Matrix Mode** — Per-character switches from `KeyboardPreferences`.
-11. **Push notifications** — FCM + `POST_NOTIFICATIONS`. The current `/device` body is APNs-oriented (`environment`: sandbox/production); confirm server support for Android tokens before wiring this.
-12. **Tab M8 layout** — 1280×800 landscape/portrait polish, density, and memory use on 3 GB RAM.
+Done (Milestone 1, playable core):
+
+1. HTTP client, server DTOs, outage / 401 / device-limit handling.
+2. Keystore secrets, login, `/since` resume, re-login fallback, park/close, password change.
+3. Character creation wizard, with `DELETE` on cancel (except the emailed-password step).
+4. ANSI transcript, command bar with history, welcome menu.
+5. Live SSE stream, since-poll fallback, lifecycle park/unpark, badge reset.
+
+Next:
+
+6. **Multi-character** — up to six characters on a device, picker, `POST /device` / `POST /active` / `GET /characters`.
+7. **Vitals and chrome** — HMV header, death banner, XP/level pulses, room-exit listing, word highlight.
+8. **Action slots and hot buttons** — port `ActionSlots` / `HotButton`.
+9. **Keyboard settings and Matrix Mode** — per-character switches from `KeyboardPreferences`.
+10. **Push notifications** — FCM + `POST_NOTIFICATIONS`. The current `/device` body is APNs-oriented (`environment`: sandbox/production); confirm server support for Android tokens before wiring this.
+11. **Tab M8 polish** — 1280×800 landscape/portrait layout, density, and memory use on 3 GB RAM.
 
 ## Reporting problems
 

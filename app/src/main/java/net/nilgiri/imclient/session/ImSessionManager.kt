@@ -1,11 +1,13 @@
 package net.nilgiri.imclient.session
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +34,7 @@ import net.nilgiri.imclient.data.model.LoginResponse
 import net.nilgiri.imclient.data.model.OutageKind
 import net.nilgiri.imclient.data.model.ServerErrors
 import net.nilgiri.imclient.data.model.SinceResponse
+import net.nilgiri.imclient.data.model.SseEvent
 import net.nilgiri.imclient.data.network.HttpFailure
 import net.nilgiri.imclient.data.network.HttpResult
 import net.nilgiri.imclient.data.network.ImApiClient
@@ -125,9 +128,12 @@ class ImSessionManager(
     /** Bumped in [stopLive]. A since that started earlier belongs to the old session. */
     private var liveEpoch = 0
     private var pollJob: Job? = null
+    private var streamJob: Job? = null
 
-    /** Process is in the foreground. Set by the lifecycle observer. */
-    @Volatile
+    /**
+     * Process is in the foreground. Driven by [onForeground] / [onBackground]
+     * from the process lifecycle observer. Starts true, like an iOS launch.
+     */
     var inForeground: Boolean = true
         private set
 
@@ -293,6 +299,33 @@ class ImSessionManager(
      */
     fun logout(closeMud: Boolean) {
         scope.launch { logoutInternal(closeMud) }
+    }
+
+    /**
+     * The app left the screen (ProcessLifecycleOwner ON_STOP). Parks the
+     * session so the server can notify; on the welcome menu this unlinks.
+     * Creation is cancelled unless the password step is up (the player has
+     * to read the email). Port of `sceneWentBackground` and RootView.
+     */
+    fun onBackground() {
+        if (!inForeground) return
+        inForeground = false
+        cancelCharacterCreationIfBackgrounded()
+        scope.launch { sceneWentBackground() }
+    }
+
+    /**
+     * The app is back on screen (ON_START): unpark, catch up through
+     * `/since`, reopen the stream, and zero the server badge. The first
+     * ON_START of a launch is skipped; [restoreOnLaunch] handles that one.
+     */
+    fun onForeground() {
+        if (inForeground) return
+        inForeground = true
+        scope.launch {
+            sceneBecameActive()
+            resetServerBadge()
+        }
     }
 
     // =====================================================================
@@ -675,7 +708,7 @@ class ImSessionManager(
             status = if (value) {
                 "Parked. Tells, death, combat start, idle, and link loss can notify."
             } else {
-                "Live. Full transcript while the app is open."
+                LIVE_STATUS
             }
             true
         } catch (e: Exception) {
@@ -1273,11 +1306,57 @@ class ImSessionManager(
     }
 
     // =====================================================================
-    // Live updates (since poll)
+    // Foreground / background
     // =====================================================================
 
+    private suspend fun sceneWentBackground() {
+        val closingMenu = atMenu
+        if (!closingMenu) noteDisconnect()
+        persistAccount()
+        if (closingMenu) {
+            menuExit = true
+            clearSessionSecrets()
+        }
+        stopLive()
+        if (token == null || sessionId == null) return
+        setParked(true)
+    }
+
+    private suspend fun sceneBecameActive() {
+        if (token == null || sessionId == null) return
+        // Returning to the app is one reconnect attempt, not a poll tick.
+        outageLatched = false
+        setParked(false)
+        // A menu park may have closed the session while this was waiting.
+        if (token == null || sessionId == null) return
+        if (!desiredParked) {
+            if (lastParkOK) pendingUnpark = false
+            startLive()
+        }
+    }
+
+    /** Fire-and-forget `POST /badge/reset`. Older servers answer 404. */
+    private suspend fun resetServerBadge() {
+        if (token == null || sessionId == null) return
+        try {
+            post(ImServer.Paths.BADGE_RESET, JsonObject(emptyMap()))
+        } catch (_: HttpFailure) {
+        } catch (_: IOException) {
+        }
+    }
+
+    // =====================================================================
+    // Live updates (SSE stream plus the 2-second since poll)
+    // =====================================================================
+
+    /**
+     * Opens `GET /stream` and starts the since poll beside it, as iOS does.
+     * The poll is the safety net: lines the stream missed arrive there, and
+     * [append] drops any seq already shown.
+     */
     private fun startLive() {
         stopLive()
+        streamJob = scope.launch { streamLoop() }
         pollJob = scope.launch {
             while (isActive) {
                 catchUp()
@@ -1289,8 +1368,55 @@ class ImSessionManager(
     private fun stopLive() {
         // Bump before cancel so a response that already arrived still sees it.
         liveEpoch += 1
+        streamJob?.cancel()
         pollJob?.cancel()
+        streamJob = null
         pollJob = null
+    }
+
+    /**
+     * Reads the SSE stream until [stopLive]. `data:` lines are transcript
+     * lines; `: {"menu":…}` / `: {"state":…}` comments carry the menu flag.
+     * A drop is marked for the disconnect separator, and the stream is
+     * reopened with backoff (1 s doubling to 30 s, reset once events flow)
+     * while the poll keeps the transcript current.
+     */
+    private suspend fun streamLoop() {
+        val epoch = liveEpoch
+        val owner = sessionId ?: return
+        var backoff = STREAM_RETRY_MIN_MS
+        var attempt = 0
+        while (currentCoroutineContext().isActive && epoch == liveEpoch && sessionId == owner) {
+            val bearer = token ?: return
+            var receivedAny = false
+            try {
+                api.stream(owner, bearer).collect { event ->
+                    if (epoch != liveEpoch || sessionId != owner || token == null) return@collect
+                    if (!receivedAny) {
+                        receivedAny = true
+                        backoff = STREAM_RETRY_MIN_MS
+                        if (status == STREAM_DROPPED_STATUS) status = LIVE_STATUS
+                    }
+                    when (event) {
+                        is SseEvent.Line -> append(listOf(event.line))
+                        is SseEvent.MenuFlags -> applyArrivedMenu(event.menu, event.state, MenuWhenAbsent.Keep)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e !is IOException && e !is HttpFailure) throw e
+            }
+            if (epoch != liveEpoch || sessionId != owner || token == null) return
+            // A refused reconnect is not a second gap in the transcript.
+            if (attempt == 0 || receivedAny) {
+                noteDisconnect()
+                status = STREAM_DROPPED_STATUS
+            }
+            attempt++
+            delay(backoff)
+            backoff = (backoff * 2).coerceAtMost(STREAM_RETRY_MAX_MS)
+        }
     }
 
     // =====================================================================
@@ -1562,6 +1688,10 @@ class ImSessionManager(
         /** iOS `trimmed`: the transcript keeps the newest 4000 server lines. */
         const val MAX_LINES = 4000
         const val POLL_INTERVAL_MS = 2_000L
+        const val STREAM_RETRY_MIN_MS = 1_000L
+        const val STREAM_RETRY_MAX_MS = 30_000L
+        private const val LIVE_STATUS = "Live. Full transcript while the app is open."
+        private const val STREAM_DROPPED_STATUS = "Live stream dropped; polling catch-up."
         private const val COMMAND_HISTORY_LIMIT = 100
 
         /** TinTin++ `;` separator, as iOS `CommandSeparator.pieces`. */
