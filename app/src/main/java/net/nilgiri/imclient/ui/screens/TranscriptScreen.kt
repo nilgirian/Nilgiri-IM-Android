@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
@@ -603,6 +604,32 @@ private fun CommandBar(
         afterSend()
     }
 
+    /**
+     * Port of iOS `sendSay`: posts `say` plus the trimmed field (as typed when
+     * it already starts with `say`), whole, without `;` splitting and without
+     * touching the grey last command. The field clears at once; a failed post
+     * puts the draft back if nothing new was typed. The keyboard follows the
+     * same hide switch as Send, after the line went out.
+     */
+    fun say() {
+        val draftLine = field.text
+        if (draftLine.isBlank()) return
+        historyIndex = -1
+        draft = ""
+        show("")
+        session.submitSay(draftLine) { sent ->
+            if (sent) {
+                afterSend()
+            } else if (field.text.isEmpty()) {
+                show(draftLine)
+            }
+        }
+    }
+
+    val canSay = field.text.isNotBlank()
+    val canSend = canSay || placeholder.isNotEmpty()
+    val iconInk = Color.White.matrix()
+
     Surface(color = ChromeBar) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -662,8 +689,22 @@ private fun CommandBar(
                         }
                     },
             )
-            IconButton(onClick = ::send, enabled = field.text.isNotBlank() || placeholder.isNotEmpty()) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White.matrix())
+            // Say then Send, as on iOS (`bubble.left.fill`, `paperplane.fill`).
+            // Dimmed while they would do nothing: Say needs typed text; Send
+            // also repeats the grey last command from an empty field.
+            IconButton(onClick = ::say, enabled = canSay) {
+                Icon(
+                    Icons.Filled.ChatBubble,
+                    contentDescription = "Say",
+                    tint = if (canSay) iconInk else iconInk.copy(alpha = 0.38f),
+                )
+            }
+            IconButton(onClick = ::send, enabled = canSend) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Send",
+                    tint = if (canSend) iconInk else iconInk.copy(alpha = 0.38f),
+                )
             }
         }
     }

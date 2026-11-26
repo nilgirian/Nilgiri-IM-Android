@@ -374,6 +374,22 @@ class ImSessionManager(
     }
 
     /**
+     * Say button (iOS `sendSay`): posts the field as `say <text>`, or as
+     * typed when it already starts with `say`. Sent whole, never split on
+     * `;`, and the grey last command stays as it was. It goes into the
+     * ↑/↓ recall like any typed line. [onResult] gets false when the post
+     * failed (the status line then says why), so the bar can put the
+     * draft back.
+     */
+    fun submitSay(typed: String, onResult: (Boolean) -> Unit) {
+        val text = typed.trim()
+        if (text.isEmpty() || atMenu) return
+        val outgoing = sayLine(text)
+        rememberCommand(outgoing)
+        scope.launch { onResult(sendLine(outgoing)) }
+    }
+
+    /**
      * One command posted whole: compass directions and hot buttons. No `;`
      * splitting, and the command history and grey last command stay as they were.
      */
@@ -1071,16 +1087,19 @@ class ImSessionManager(
     // Input, menu, password
     // =====================================================================
 
-    private suspend fun sendLine(text: String) {
+    /** Posts one line to `/input`. False when nothing went out or the post failed. */
+    private suspend fun sendLine(text: String): Boolean {
         val line = text.trim()
-        if (line.isEmpty() || atMenu) return
+        if (line.isEmpty() || atMenu) return false
         menuExit = false
-        try {
+        return try {
             val data = post(ImServer.Paths.INPUT, buildJsonObject { put("text", line) })
             noteMenuFlag(data)
+            true
         } catch (e: Exception) {
             if (e !is IOException && e !is HttpFailure) throw e
             status = failureMessage(e)
+            false
         }
     }
 
@@ -2569,6 +2588,13 @@ class ImSessionManager(
 
         /** iOS: a prompt and the death sentence within 2.5 s start one overlay. */
         private const val DEATH_BANNER_DEBOUNCE_MS = 2_500L
+
+        /** `say` plus [text], unless it already is a `say` line (any case). */
+        fun sayLine(text: String): String {
+            val trimmed = text.trim()
+            val folded = trimmed.lowercase()
+            return if (folded == "say" || folded.startsWith("say ")) trimmed else "say $trimmed"
+        }
 
         /** TinTin++ `;` separator, as iOS `CommandSeparator.pieces`. */
         fun commandPieces(line: String): List<String> =

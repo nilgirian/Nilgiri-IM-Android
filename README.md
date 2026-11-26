@@ -78,7 +78,7 @@ The iOS app is a single `IMSession` (`ObservableObject`) plus SwiftUI screens. T
 | `NilgiriIMApp` / `RootView` | `NilgiriImApplication`, `MainActivity`, `NilgiriImApp` | App entry, dark Material 3 shell, state-driven root screen, outage alert, process lifecycle |
 | `LoginView` | `ui/screens/LoginScreen` | Name, password, Enter Nilgiri / Resume parked session, Create new character |
 | `CharacterCreateView` | `ui/screens/CharacterCreateScreen` | Name + email, then the create-step wizard (choices, text, confirm, emailed password) |
-| `TranscriptView` | `ui/screens/TranscriptScreen` | ANSI transcript, disconnect separators, follow-at-bottom + New lines button, HMV name bar, command bar with history and the grey last command |
+| `TranscriptView` | `ui/screens/TranscriptScreen` | ANSI transcript, disconnect separators, follow-at-bottom + New lines button, HMV name bar, command bar with history, the grey last command, and Say / Send |
 | `CharacterPickerSheet` | `ui/screens/CharacterPicker` | Switch characters, add one (up to six), locked choose-a-character sheet after an unlink |
 | `ActionPanel` compass, death / award flashes | `ui/screens/PlayOverlays` | N S W E U D chips from the room's exit listing; red death and yellow +XP / LEVEL! flashes |
 | `HMVPrompt`, `RoomExitScan`, `CommunicationCommand`, canonical-name reader | `data/game/*` | Prompt parse and strip, death / award / alarm lines, exit listings, speech detection, the game's spelling of the login name |
@@ -104,6 +104,7 @@ Multi-character and vitals (Milestone 2, iOS `main` plus PR #181 and PR #182):
 - **Vitals (PR #182):** the `<Nh Nm Nv>` prompt is stripped from the transcript and drives the yellow HMV name bar. A header only replaces one from an equal or newer line seq (strictly newer when clearing), each character keeps its own vitals and sequence, a saved DEAD header is never shown as current, and the entry backlog after a reentry cannot adopt a stale death.
 - **Flashes and exits:** the death banner (debounced 2.5 s) and queued +N XP! / LEVEL! pulses hold 2 s then fade, as on iOS. The room's exit listing lights the compass chips: closed doors are dimmed and inert, dark exits are outlined and still send.
 - **Last command (PR #181):** each character remembers its last typed non-communication line (memory only). While that character's *Keep last command* switch is on (left card, default off), it shows grey in the empty field and Send repeats it. Compass taps do not change it, and it never leaks to another character.
+- **Say (speech bubble left of Send):** posts `say` plus the typed text (sent as typed when it already starts with `say`), whole, with no `;` splitting, and leaves the grey last command alone. It is dimmed while the field is blank, follows the same keyboard hide switch as Send, and puts the draft back if the post fails.
 
 Lifecycle (`ProcessLifecycleOwner`, port of `sceneWentBackground` / `sceneBecameActive`):
 
@@ -213,7 +214,7 @@ Done (Milestone 3, play-screen chrome — client-side porting complete):
 10. **Splash** — PR #183 credits cover with the knight-and-dice art.
 11. **Tab M8 polish** — adjustResize / edge-to-edge insets, portrait and landscape layout, folding compass, shrinking hot buttons, bounded memory.
 
-Not ported yet (small iOS details): the hilited log word that hot buttons and actions append, the resume reveal animation, the Say button, and iCloud sync of lists and switches.
+Not ported yet (small iOS details): the hilited log word that hot buttons and actions append, the resume reveal animation, and iCloud sync of lists and switches.
 
 Paused:
 
