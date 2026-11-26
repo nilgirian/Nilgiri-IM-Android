@@ -123,6 +123,7 @@ fun TranscriptScreen(
     settings: PlaySettings,
     onSettingChange: (PlaySwitch, Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    launchSplashVisible: Boolean = false,
 ) {
     val keyboardDrawer = rememberEdgeDrawerState()
     val actionDrawer = rememberEdgeDrawerState()
@@ -140,11 +141,11 @@ fun TranscriptScreen(
     val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
     val hidesKeyboard = settings.hidesKeyboard(portrait)
 
-    // Port of the iOS keyboard rules. A side card, the character picker, or
+    // Port of the iOS keyboard rules. The launch cover, a side card, the character picker, or
     // the welcome menu holds the command field's keyboard back. Otherwise the
     // switch for this orientation decides: on drops the keyboard, off brings
     // it up again (after a rotation, a moved switch, or a closed card).
-    val keyboardPaused = keyboardDrawer.isOpen || actionDrawer.isOpen ||
+    val keyboardPaused = launchSplashVisible || keyboardDrawer.isOpen || actionDrawer.isOpen ||
         state.characterPickerPresented || state.atMenu
     LaunchedEffect(keyboardPaused, hidesKeyboard, portrait) {
         when {

@@ -1,5 +1,10 @@
 package net.nilgiri.imclient
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -7,20 +12,26 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import net.nilgiri.imclient.data.local.CharacterPreferences
 import net.nilgiri.imclient.data.local.PlaySwitch
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.Screen
 import net.nilgiri.imclient.ui.screens.CharacterCreateScreen
+import net.nilgiri.imclient.ui.screens.LAUNCH_SPLASH_FADE_MS
+import net.nilgiri.imclient.ui.screens.LAUNCH_SPLASH_MS
+import net.nilgiri.imclient.ui.screens.LaunchSplash
 import net.nilgiri.imclient.ui.screens.LoginScreen
 import net.nilgiri.imclient.ui.screens.TranscriptScreen
 import net.nilgiri.imclient.ui.theme.NilgiriImTheme
@@ -50,6 +61,16 @@ fun NilgiriImApp(session: ImSessionManager) {
         settings = preferences.set(scope, settings, switch, value)
     }
 
+    // Launch cover only (iOS PR #183): session restore already started in
+    // MainActivity and is not gated on it. Kept across rotation.
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        if (showSplash) {
+            delay(LAUNCH_SPLASH_MS)
+            showSplash = false
+        }
+    }
+
     NilgiriImTheme(matrix = settings.matrixMode) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -63,8 +84,17 @@ fun NilgiriImApp(session: ImSessionManager) {
                     session = session,
                     settings = settings,
                     onSettingChange = onSettingChange,
+                    launchSplashVisible = showSplash,
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = showSplash,
+            enter = EnterTransition.None,
+            exit = fadeOut(tween(LAUNCH_SPLASH_FADE_MS, easing = LinearOutSlowInEasing)),
+        ) {
+            LaunchSplash()
         }
 
         val outage = state.outage

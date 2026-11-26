@@ -38,6 +38,8 @@ android {
 
     buildFeatures {
         compose = true
+        // VERSION_NAME / VERSION_CODE for the launch splash's version line.
+        buildConfig = true
     }
 }
 
