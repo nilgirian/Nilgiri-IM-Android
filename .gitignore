@@ -1,0 +1,44 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Local SDK path and IDE
+local.properties
+*.iml
+.idea/
+.idea/*
+!.idea/copyright/
+.vscode/
+*.swp
+*~
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Android / signing / secrets
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+.externalNativeBuild/
+.cxx/
+*.keystore
+*.jks
+google-services.json
+keystore.properties
+
+# IntelliJ / Android Studio
+/out/
+.navigation/
+*.hprof
+*.log
+
+# Kotlin
+.kotlin/
