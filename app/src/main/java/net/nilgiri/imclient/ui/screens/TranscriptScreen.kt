@@ -1,96 +1,96 @@
 package net.nilgiri.imclient.ui.screens
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import net.nilgiri.imclient.ui.session.ImSessionViewModel
+import androidx.compose.ui.unit.sp
+import net.nilgiri.imclient.session.ImSessionManager
+import net.nilgiri.imclient.session.SessionUiState
+import net.nilgiri.imclient.ui.theme.NilgiriBlack
+import net.nilgiri.imclient.ui.theme.TerminalFont
+import net.nilgiri.imclient.ui.theme.TerminalInk
+
+private val csi = Regex("\u001B\\[[0-9;]*[A-Za-z]")
 
 /**
- * Placeholder for `TranscriptView.swift` and its related panels:
- * the ANSI transcript, command bar, HMV header, welcome [GameMenuPanel],
- * [KeyboardSettingsDrawer], [ActionSlotsDrawer], character picker, and
- * death / XP overlays.
+ * Interim play screen: plain transcript rows (ANSI stripped), a command line,
+ * and Enter / Quit while the welcome menu is up. The ANSI renderer and the
+ * full welcome menu replace this next.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TranscriptScreen(
-    session: ImSessionViewModel,
-    onSignedOut: () -> Unit,
+    state: SessionUiState,
+    session: ImSessionManager,
     modifier: Modifier = Modifier,
 ) {
-    val status by session.status.collectAsStateWithLifecycle()
     var command by rememberSaveable { mutableStateOf("") }
-
+    val listState = rememberLazyListState()
+    LaunchedEffect(state.lines.size) {
+        if (state.lines.isNotEmpty()) listState.scrollToItem(state.lines.lastIndex)
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .background(NilgiriBlack)
+            .safeDrawingPadding()
+            .imePadding(),
     ) {
-        Text("Nilgiri IM", style = MaterialTheme.typography.titleLarge)
-        Text(status, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(12.dp))
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-        ) {
-            Text(
-                "The live transcript, ANSI colors, vitals, room exits, and " +
-                    "disconnect separators will be ported here from the iOS client.",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Spacer(Modifier.height(16.dp))
-            Text("Coming in later PRs", style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PlaceholderChip("Welcome menu — Enter the game / Change password / Quit")
-                PlaceholderChip("Action slots and hot buttons")
-                PlaceholderChip("Keyboard settings")
-                PlaceholderChip("Character picker (up to 6)")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(state.character ?: "IM", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            TextButton(onClick = { session.logout(closeMud = false) }) { Text("Park") }
+            TextButton(onClick = { session.logout(closeMud = true) }) { Text("Unlink") }
+        }
+        Text(state.status, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 8.dp))
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().padding(8.dp)) {
+            items(state.lines, key = { it.id }) { line ->
+                Text(
+                    text = line.text.replace(csi, ""),
+                    color = TerminalInk,
+                    fontFamily = TerminalFont,
+                    fontSize = 12.sp,
+                )
             }
         }
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = command,
-            onValueChange = { command = it },
-            label = { Text("Command") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            supportingText = { Text("POST /v1/sessions/{id}/input  {\"text\": …}") },
-        )
-        TextButton(onClick = onSignedOut) {
-            Text("Return to login")
+        if (state.atMenu) {
+            Row(Modifier.padding(8.dp)) {
+                TextButton(onClick = { session.chooseMenu("1") }) { Text("Enter the game") }
+                TextButton(onClick = { session.chooseMenu("0") }) { Text("Quit") }
+            }
+        } else {
+            OutlinedTextField(
+                value = command,
+                onValueChange = { command = it },
+                singleLine = true,
+                label = { Text("Command") },
+                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                trailingIcon = {
+                    TextButton(onClick = {
+                        session.submitCommand(command)
+                        command = ""
+                    }) { Text("Send") }
+                },
+            )
         }
     }
-}
-
-@Composable
-private fun PlaceholderChip(label: String) {
-    Text(
-        text = "• $label",
-        style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(vertical = 2.dp),
-    )
 }

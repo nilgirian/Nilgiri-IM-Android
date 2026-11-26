@@ -12,8 +12,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         WindowCompat.getInsetsController(window, window.decorView)
             .isAppearanceLightStatusBars = false
+        val session = (application as NilgiriImApplication).sessionManager
+        // Launch resume (GET /since, then unpark). Runs once per process.
+        session.restoreOnLaunch()
         setContent {
-            NilgiriImApp()
+            NilgiriImApp(session)
         }
     }
 }

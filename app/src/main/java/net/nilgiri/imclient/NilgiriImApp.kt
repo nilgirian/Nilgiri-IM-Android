@@ -1,68 +1,55 @@
 package net.nilgiri.imclient
 
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
-import net.nilgiri.imclient.ui.screens.CharacterCreateScreen
+import net.nilgiri.imclient.session.ImSessionManager
+import net.nilgiri.imclient.session.Screen
 import net.nilgiri.imclient.ui.screens.LoginScreen
-import net.nilgiri.imclient.ui.screens.Routes
 import net.nilgiri.imclient.ui.screens.TranscriptScreen
-import net.nilgiri.imclient.ui.session.ImSessionViewModel
-import net.nilgiri.imclient.ui.session.SessionDestination
 import net.nilgiri.imclient.ui.theme.NilgiriImTheme
 
 /**
- * Material 3 shell. Navigation mirrors [Nilgiri-IM-Client] RootView:
- * login, character creation, or the transcript once a session token exists.
+ * Root view. Like iOS `RootView`, the screen follows session state rather
+ * than a navigation stack: the transcript while a bearer is held, character
+ * creation while it is open, otherwise login. The outage alert (OK / Retry)
+ * sits above every screen.
  */
 @Composable
-fun NilgiriImApp(session: ImSessionViewModel = viewModel()) {
-    val destination by session.destination.collectAsStateWithLifecycle()
-    val navController = rememberNavController()
-    val start = when (destination) {
-        SessionDestination.Login -> Routes.Login
-        SessionDestination.Create -> Routes.Create
-        SessionDestination.Transcript -> Routes.Transcript
-    }
+fun NilgiriImApp(session: ImSessionManager) {
+    val state by session.state.collectAsStateWithLifecycle()
 
     NilgiriImTheme {
-        Surface(modifier = Modifier.fillMaxSize()) {
-            NavHost(
-                navController = navController,
-                startDestination = start,
-            ) {
-                composable(Routes.Login) {
-                    LoginScreen(
-                        session = session,
-                        onEnterGame = { navController.navigate(Routes.Transcript) { popUpTo(Routes.Login) { inclusive = true } } },
-                        onCreateCharacter = { navController.navigate(Routes.Create) },
-                    )
-                }
-                composable(Routes.Create) {
-                    CharacterCreateScreen(
-                        session = session,
-                        onFinished = { navController.navigate(Routes.Transcript) { popUpTo(Routes.Login) { inclusive = true } } },
-                        onCancel = { navController.popBackStack() },
-                    )
-                }
-                composable(Routes.Transcript) {
-                    TranscriptScreen(
-                        session = session,
-                        onSignedOut = {
-                            navController.navigate(Routes.Login) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        },
-                    )
-                }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            when (state.screen) {
+                Screen.Login -> LoginScreen(state = state, session = session)
+                Screen.Create -> LoginScreen(state = state, session = session)
+                Screen.Transcript -> TranscriptScreen(state = state, session = session)
             }
+        }
+
+        val outage = state.outage
+        if (outage != null) {
+            AlertDialog(
+                onDismissRequest = { session.acknowledgeOutage() },
+                title = { Text(outage.message) },
+                confirmButton = {
+                    TextButton(onClick = { session.retryOutage() }) { Text("Retry") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { session.acknowledgeOutage() }) { Text("OK") }
+                },
+            )
         }
     }
 }

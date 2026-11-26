@@ -1,92 +1,126 @@
 package net.nilgiri.imclient.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import net.nilgiri.imclient.ui.session.ImSessionViewModel
+import net.nilgiri.imclient.session.ImSessionManager
+import net.nilgiri.imclient.session.SessionUiState
+import net.nilgiri.imclient.ui.components.ClearableTextField
+import net.nilgiri.imclient.ui.components.RevealablePasswordField
+import net.nilgiri.imclient.ui.theme.NilgiriBlack
+import net.nilgiri.imclient.ui.theme.NilgiriError
+import net.nilgiri.imclient.ui.theme.TerminalInk
 
-/** Placeholder for `LoginView.swift`: name, password, enter/resume, create. */
+/**
+ * Port of `LoginView.swift`: name, password, "Enter Nilgiri" (or "Resume
+ * parked session" when a bearer for that name is stored), and the status
+ * line. Clearing the name also clears the password.
+ */
 @Composable
 fun LoginScreen(
-    session: ImSessionViewModel,
-    onEnterGame: () -> Unit,
-    onCreateCharacter: () -> Unit,
+    state: SessionUiState,
+    session: ImSessionManager,
     modifier: Modifier = Modifier,
 ) {
-    val status by session.status.collectAsStateWithLifecycle()
-    var name by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-
-    Column(
+    val canEnter = !state.busy && state.name.isNotEmpty()
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .safeDrawingPadding()
+            .imePadding(),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Text("Nilgiri the Forgotten World", style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(24.dp))
-        OutlinedTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = { Text("Name") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            label = { Text("Password") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(24.dp))
-        Button(
-            onClick = {
-                session.notePlaceholder("Login against ${session.host} will land in a follow-up PR.")
-                onEnterGame()
-            },
-            modifier = Modifier.fillMaxWidth(),
+        Column(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.Top,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Enter Nilgiri")
+            Text(
+                "Nilgiri the Forgotten World",
+                style = MaterialTheme.typography.titleLarge,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(24.dp))
+            ClearableTextField(
+                value = state.name,
+                onValueChange = session::updateName,
+                label = "Name",
+                onClear = {
+                    session.updateName("")
+                    session.updatePassword("")
+                },
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            RevealablePasswordField(
+                value = state.password,
+                onValueChange = session::updatePassword,
+                label = "Password",
+                enabled = !state.busy,
+                imeAction = ImeAction.Go,
+                onImeAction = { if (canEnter) session.login() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(24.dp))
+            Button(
+                onClick = { session.login() },
+                enabled = canEnter,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TerminalInk,
+                    contentColor = NilgiriBlack,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                if (state.busy) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = NilgiriBlack,
+                        modifier = Modifier.size(20.dp),
+                    )
+                } else {
+                    Text(
+                        if (state.offersResume) "Resume parked session" else "Enter Nilgiri",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = state.status,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (state.characterMissing) NilgiriError else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        Spacer(Modifier.height(12.dp))
-        Text("– OR –", style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.height(12.dp))
-        OutlinedButton(
-            onClick = {
-                session.openCharacterCreation()
-                onCreateCharacter()
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Create new character")
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(status, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

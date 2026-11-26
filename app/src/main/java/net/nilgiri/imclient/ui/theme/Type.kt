@@ -13,11 +13,23 @@ val NilgiriTypography = Typography(
         fontSize = 16.sp,
         lineHeight = 24.sp,
     ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+    ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 22.sp,
         lineHeight = 28.sp,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        lineHeight = 22.sp,
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -26,3 +38,6 @@ val NilgiriTypography = Typography(
         lineHeight = 20.sp,
     ),
 )
+
+/** Monospace face for the transcript and command line. */
+val TerminalFont: FontFamily = FontFamily.Monospace
