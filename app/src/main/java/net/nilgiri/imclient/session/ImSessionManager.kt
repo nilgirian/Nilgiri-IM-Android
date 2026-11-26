@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import net.nilgiri.imclient.data.game.CanonicalNameReader
+import net.nilgiri.imclient.data.game.CommunicationCommand
 import net.nilgiri.imclient.data.game.HmvPrompt
 import net.nilgiri.imclient.data.game.RoomExitListing
 import net.nilgiri.imclient.data.game.RoomExitScan
@@ -358,10 +359,10 @@ class ImSessionManager(
      * way (`n;;  ;n ;` is `n` then `n`), each piece posted in order. A line of
      * only separators posts nothing. The welcome menu ignores typed lines.
      */
-    fun submitCommand(typed: String) {
+    fun submitCommand(typed: String, recordHistory: Boolean = true) {
         val text = typed.trim()
         if (text.isEmpty() || atMenu) return
-        rememberCommand(text)
+        if (recordHistory) rememberCommand(text)
         val pieces = commandPieces(text)
         if (pieces.isEmpty()) return
         scope.launch {
@@ -378,6 +379,18 @@ class ImSessionManager(
      */
     fun sendDirect(command: String) {
         scope.launch { sendLine(command) }
+    }
+
+    /**
+     * Remembers a typed line as this character's grey last command, unless
+     * it is speech or a channel (iOS PR #181). The whole line is stored once,
+     * `;` and all. Another character's line is left as it was.
+     */
+    fun rememberLastCommand(text: String) {
+        if (CommunicationCommand.isOutgoing(text)) return
+        val key = character?.let { characterKey(it) }.orEmpty()
+        if (key.isEmpty()) return
+        ui { copy(lastCommands = lastCommands + (key to text)) }
     }
 
     /** Welcome-menu choice. `1` enters the game. `0` quits and unlinks. */

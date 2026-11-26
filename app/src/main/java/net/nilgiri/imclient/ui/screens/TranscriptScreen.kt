@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -62,6 +63,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import net.nilgiri.imclient.data.local.CharacterPreferences
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.SessionUiState
 import net.nilgiri.imclient.ui.components.RevealablePasswordField
@@ -104,6 +107,11 @@ fun TranscriptScreen(
     session: ImSessionManager,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val preferences = remember { CharacterPreferences(context) }
+    var keepLastCommand by remember(state.character) {
+        mutableStateOf(preferences.keepLastCommand(state.character))
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -111,7 +119,15 @@ fun TranscriptScreen(
             .safeDrawingPadding()
             .imePadding(),
     ) {
-        TranscriptTopBar(state, session)
+        TranscriptTopBar(
+            state = state,
+            session = session,
+            keepLastCommand = keepLastCommand,
+            onKeepLastCommandChange = {
+                keepLastCommand = it
+                preferences.setKeepLastCommand(state.character, it)
+            },
+        )
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -132,7 +148,7 @@ fun TranscriptScreen(
             Surface(color = ChromeBar) {
                 Column {
                     CompassRow(exits = state.roomExits, onSend = session::sendDirect)
-                    CommandBar(state, session)
+                    CommandBar(state, session, keepLastCommand)
                 }
             }
         }
@@ -140,7 +156,12 @@ fun TranscriptScreen(
 }
 
 @Composable
-private fun TranscriptTopBar(state: SessionUiState, session: ImSessionManager) {
+private fun TranscriptTopBar(
+    state: SessionUiState,
+    session: ImSessionManager,
+    keepLastCommand: Boolean,
+    onKeepLastCommandChange: (Boolean) -> Unit,
+) {
     var menuOpen by remember { mutableStateOf(false) }
     Surface(color = ChromeBar) {
         Row(
@@ -164,6 +185,14 @@ private fun TranscriptTopBar(state: SessionUiState, session: ImSessionManager) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "Session options", tint = Color.White)
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    // Per-character switch. Milestone 3 moves it into keyboard settings.
+                    DropdownMenuItem(
+                        text = { Text("Keep last command") },
+                        trailingIcon = {
+                            Checkbox(checked = keepLastCommand, onCheckedChange = null)
+                        },
+                        onClick = { onKeepLastCommandChange(!keepLastCommand) },
+                    )
                     DropdownMenuItem(
                         text = { Text("Park and sign out") },
                         onClick = {
@@ -357,12 +386,15 @@ private fun SeparatorRow(stamp: String) {
  * half-typed line is kept as the draft below the newest entry.
  */
 @Composable
-private fun CommandBar(state: SessionUiState, session: ImSessionManager) {
-    var field by remember { mutableStateOf(TextFieldValue("")) }
+private fun CommandBar(state: SessionUiState, session: ImSessionManager, keepLastCommand: Boolean) {
+    // The typed line and the recall position belong to the character on screen.
+    var field by remember(state.character) { mutableStateOf(TextFieldValue("")) }
     // -1 means the draft line, else an index into commandHistory.
-    var historyIndex by rememberSaveable { mutableIntStateOf(-1) }
-    var draft by rememberSaveable { mutableStateOf("") }
+    var historyIndex by rememberSaveable(state.character) { mutableIntStateOf(-1) }
+    var draft by rememberSaveable(state.character) { mutableStateOf("") }
     val history = state.commandHistory
+    // Grey placeholder: this character's last line, only while their switch is on.
+    val placeholder = if (keepLastCommand) state.lastCommand else ""
 
     fun show(text: String) {
         field = TextFieldValue(text, selection = TextRange(text.length))
@@ -390,13 +422,24 @@ private fun CommandBar(state: SessionUiState, session: ImSessionManager) {
         }
     }
 
+    /**
+     * Port of iOS `sendCommand`: a blank field repeats the grey last command
+     * (split on `;` again); a separators-only line posts nothing; any other
+     * line is remembered for this character, then split and posted.
+     */
     fun send() {
-        val text = field.text
-        if (text.isBlank()) return
-        session.submitCommand(text)
+        val typed = field.text.trim()
         historyIndex = -1
         draft = ""
+        if (typed.isEmpty()) {
+            if (field.text.isNotEmpty()) show("")
+            if (placeholder.isNotEmpty()) session.submitCommand(placeholder, recordHistory = false)
+            return
+        }
         show("")
+        if (ImSessionManager.commandPieces(typed).isEmpty()) return
+        session.rememberLastCommand(typed)
+        session.submitCommand(typed)
     }
 
     Surface(color = ChromeBar) {
@@ -419,7 +462,11 @@ private fun CommandBar(state: SessionUiState, session: ImSessionManager) {
                     if (historyIndex != -1 && it.text != history.getOrNull(historyIndex)) historyIndex = -1
                 },
                 singleLine = true,
-                placeholder = { Text("Command", fontFamily = TerminalFont) },
+                placeholder = {
+                    if (placeholder.isNotEmpty()) {
+                        Text(placeholder, fontFamily = TerminalFont, color = NilgiriMuted, maxLines = 1)
+                    }
+                },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TerminalFont, color = TerminalInk),
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -453,7 +500,7 @@ private fun CommandBar(state: SessionUiState, session: ImSessionManager) {
                         }
                     },
             )
-            IconButton(onClick = ::send, enabled = field.text.isNotBlank()) {
+            IconButton(onClick = ::send, enabled = field.text.isNotBlank() || placeholder.isNotEmpty()) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White)
             }
         }

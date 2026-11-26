@@ -79,6 +79,11 @@ data class SessionUiState(
     /** From `GET /characters` or a login body, once known. */
     val reportedDeviceCount: Int? = null,
     val reportedDeviceLimit: Int = DEVICE_CHARACTER_LIMIT,
+    /**
+     * Last non-communication line sent from the input bar, one entry per
+     * character, keyed by lowercased name (iOS PR #181). Memory only.
+     */
+    val lastCommands: Map<String, String> = emptyMap(),
     /** Commands sent from the input bar this session, oldest first. */
     val commandHistory: List<String> = emptyList(),
 
@@ -128,6 +133,13 @@ data class SessionUiState(
         val known = displayNames[trimmed.lowercase()]
         return if (known != null && known.equals(trimmed, ignoreCase = true)) known else trimmed
     }
+
+    /** The on-screen character's remembered line, or empty. */
+    val lastCommand: String
+        get() {
+            val key = character?.trim()?.lowercase().orEmpty()
+            return if (key.isEmpty()) "" else lastCommands[key].orEmpty()
+        }
 
     /** Name bar text for the character on screen. */
     val displayedCharacter: String?
