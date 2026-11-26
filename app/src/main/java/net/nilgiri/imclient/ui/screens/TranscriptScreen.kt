@@ -1,5 +1,6 @@
 package net.nilgiri.imclient.ui.screens
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,14 +57,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -75,7 +79,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import net.nilgiri.imclient.data.local.CharacterPreferences
+import net.nilgiri.imclient.data.local.PlaySettings
+import net.nilgiri.imclient.data.local.PlaySwitch
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.SessionUiState
 import net.nilgiri.imclient.ui.components.RevealablePasswordField
@@ -83,12 +88,15 @@ import net.nilgiri.imclient.ui.terminal.Ansi
 import net.nilgiri.imclient.ui.terminal.TranscriptRenderer
 import net.nilgiri.imclient.ui.terminal.TranscriptRow
 import net.nilgiri.imclient.ui.theme.ChromeBar
+import net.nilgiri.imclient.ui.theme.LocalMatrixMode
+import net.nilgiri.imclient.ui.theme.MatrixShade
 import net.nilgiri.imclient.ui.theme.NilgiriBlack
 import net.nilgiri.imclient.ui.theme.NilgiriError
 import net.nilgiri.imclient.ui.theme.NilgiriMuted
 import net.nilgiri.imclient.ui.theme.PanelButton
 import net.nilgiri.imclient.ui.theme.TerminalFont
 import net.nilgiri.imclient.ui.theme.TerminalInk
+import net.nilgiri.imclient.ui.theme.matrix
 
 /** Transcript width in terminal columns, as on iOS. */
 private const val TRANSCRIPT_COLUMNS = 80
@@ -105,52 +113,96 @@ private val BOTTOM_SLACK = 80.dp
 fun TranscriptScreen(
     state: SessionUiState,
     session: ImSessionManager,
+    settings: PlaySettings,
+    onSettingChange: (PlaySwitch, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val preferences = remember { CharacterPreferences(context) }
-    var keepLastCommand by remember(state.character) {
-        mutableStateOf(preferences.keepLastCommand(state.character))
+    val keyboardDrawer = rememberEdgeDrawerState()
+    val commandFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+    val hidesKeyboard = settings.hidesKeyboard(portrait)
+
+    // Port of the iOS keyboard rules. A side card, the character picker, or
+    // the welcome menu holds the command field's keyboard back. Otherwise the
+    // switch for this orientation decides: on drops the keyboard, off brings
+    // it up again (after a rotation, a moved switch, or a closed card).
+    val keyboardPaused = keyboardDrawer.isOpen || state.characterPickerPresented || state.atMenu
+    LaunchedEffect(keyboardPaused, hidesKeyboard, portrait) {
+        when {
+            keyboardPaused -> focusManager.clearFocus()
+            hidesKeyboard -> {
+                keyboard?.hide()
+                focusManager.clearFocus()
+            }
+            else -> {
+                runCatching { commandFocus.requestFocus() }
+                keyboard?.show()
+            }
+        }
     }
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(NilgiriBlack)
-            .safeDrawingPadding()
-            .imePadding(),
-    ) {
-        TranscriptTopBar(
-            state = state,
-            session = session,
-            keepLastCommand = keepLastCommand,
-            onKeepLastCommandChange = {
-                keepLastCommand = it
-                preferences.setKeepLastCommand(state.character, it)
-            },
-        )
-        Box(
+    val afterSend: () -> Unit = {
+        if (hidesKeyboard) {
+            keyboard?.hide()
+            focusManager.clearFocus()
+        }
+    }
+
+    Box(modifier.fillMaxSize().background(NilgiriBlack)) {
+        Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding(),
         ) {
-            Transcript(state = state, modifier = Modifier.fillMaxSize())
-            PlayFlashOverlay(
-                deathBannerId = state.deathBannerId,
-                progressPulse = state.progressPulse,
+            TranscriptTopBar(
+                state = state,
+                session = session,
+                onOpenKeyboardSettings = keyboardDrawer::open,
             )
-        }
-        if (state.characterPickerPresented) {
-            CharacterPickerSheet(state, session)
-        }
-        if (state.atMenu) {
-            GameMenuPanel(state, session)
-        } else {
-            Surface(color = ChromeBar) {
-                Column {
-                    CompassRow(exits = state.roomExits, onSend = session::sendDirect)
-                    CommandBar(state, session, keepLastCommand)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                Transcript(state = state, modifier = Modifier.fillMaxSize())
+                PlayFlashOverlay(
+                    deathBannerId = state.deathBannerId,
+                    progressPulse = state.progressPulse,
+                )
+            }
+            if (state.atMenu) {
+                GameMenuPanel(state, session)
+            } else {
+                Surface(color = ChromeBar) {
+                    Column {
+                        CompassRow(
+                            exits = state.roomExits,
+                            onSend = session::sendDirect,
+                            hideLabels = settings.hideHotButtonLabels,
+                        )
+                        CommandBar(
+                            state = state,
+                            session = session,
+                            keepLastCommand = settings.keepLastCommand,
+                            focusRequester = commandFocus,
+                            afterSend = afterSend,
+                        )
+                    }
                 }
             }
+        }
+        KeyboardSettingsDrawer(
+            state = keyboardDrawer,
+            settings = settings,
+            onSettingChange = onSettingChange,
+            showsUnlink = !state.atMenu,
+            onUnlink = { session.logout(closeMud = true) },
+            onOpenChange = {},
+        )
+        if (state.characterPickerPresented) {
+            CharacterPickerSheet(state, session)
         }
     }
 }
@@ -159,8 +211,7 @@ fun TranscriptScreen(
 private fun TranscriptTopBar(
     state: SessionUiState,
     session: ImSessionManager,
-    keepLastCommand: Boolean,
-    onKeepLastCommandChange: (Boolean) -> Unit,
+    onOpenKeyboardSettings: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Surface(color = ChromeBar) {
@@ -175,36 +226,30 @@ private fun TranscriptTopBar(
                 Text(
                     text = state.status,
                     style = MaterialTheme.typography.bodySmall,
-                    color = NilgiriMuted,
+                    color = NilgiriMuted.matrix(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Session options", tint = Color.White)
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Session options", tint = Color.White.matrix())
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    // Per-character switch. Milestone 3 moves it into keyboard settings.
+                    // The same cards a swipe from the screen edge opens (iOS
+                    // exposes them as accessibility actions).
                     DropdownMenuItem(
-                        text = { Text("Keep last command") },
-                        trailingIcon = {
-                            Checkbox(checked = keepLastCommand, onCheckedChange = null)
+                        text = { Text("Keyboard settings") },
+                        onClick = {
+                            menuOpen = false
+                            onOpenKeyboardSettings()
                         },
-                        onClick = { onKeepLastCommandChange(!keepLastCommand) },
                     )
                     DropdownMenuItem(
                         text = { Text("Park and sign out") },
                         onClick = {
                             menuOpen = false
                             session.logout(closeMud = false)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Unlink (close game session)") },
-                        onClick = {
-                            menuOpen = false
-                            session.logout(closeMud = true)
                         },
                     )
                 }
@@ -227,7 +272,7 @@ private fun SessionHeader(state: SessionUiState, onOpenPicker: () -> Unit) {
             style = MaterialTheme.typography.titleMedium,
             fontFamily = TerminalFont,
             fontWeight = FontWeight.SemiBold,
-            color = Color.White,
+            color = Color.White.matrix(),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -240,7 +285,7 @@ private fun SessionHeader(state: SessionUiState, onOpenPicker: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = TerminalFont,
                 fontWeight = FontWeight.Medium,
-                color = Color.Yellow,
+                color = Color.Yellow.matrix(),
                 maxLines = 1,
             )
             vitals.alarm?.let { alarm ->
@@ -249,7 +294,7 @@ private fun SessionHeader(state: SessionUiState, onOpenPicker: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                     fontFamily = TerminalFont,
                     fontWeight = FontWeight.Bold,
-                    color = Color.Red,
+                    color = Color.Red.matrix(),
                     maxLines = 1,
                 )
             }
@@ -260,13 +305,15 @@ private fun SessionHeader(state: SessionUiState, onOpenPicker: () -> Unit) {
 @Composable
 private fun Transcript(state: SessionUiState, modifier: Modifier = Modifier) {
     val density = LocalDensity.current
+    val matrix = LocalMatrixMode.current
     BoxWithConstraints(modifier) {
         // Same sizing rule as iOS: 80 monospaced columns fill the width.
         val fontDp = ((maxWidth.value - 16f) / TRANSCRIPT_COLUMNS / 0.62f).coerceAtLeast(8f)
         val fontSize: TextUnit = with(density) { fontDp.dp.toSp() }
 
         // Seqs are per session, so a new character gets a fresh colour cache.
-        val renderer = remember(state.character) { TranscriptRenderer() }
+        // Matrix Mode repaints every row, so it also starts a fresh cache.
+        val renderer = remember(state.character, matrix) { TranscriptRenderer(matrix) }
         val rows = remember(renderer, state.lines) { renderer.render(state.lines, TRANSCRIPT_COLUMNS) }
 
         val listState = rememberLazyListState()
@@ -305,7 +352,7 @@ private fun Transcript(state: SessionUiState, modifier: Modifier = Modifier) {
                     when (row) {
                         is TranscriptRow.Mud -> Text(
                             text = row.text,
-                            color = Color(Ansi.INK),
+                            color = Color(MatrixShade.display(Ansi.INK, matrix)),
                             fontFamily = TerminalFont,
                             fontSize = fontSize,
                             softWrap = true,
@@ -386,7 +433,14 @@ private fun SeparatorRow(stamp: String) {
  * half-typed line is kept as the draft below the newest entry.
  */
 @Composable
-private fun CommandBar(state: SessionUiState, session: ImSessionManager, keepLastCommand: Boolean) {
+private fun CommandBar(
+    state: SessionUiState,
+    session: ImSessionManager,
+    keepLastCommand: Boolean,
+    focusRequester: FocusRequester,
+    afterSend: () -> Unit,
+) {
+    val ink = TerminalInk.matrix()
     // The typed line and the recall position belong to the character on screen.
     var field by remember(state.character) { mutableStateOf(TextFieldValue("")) }
     // -1 means the draft line, else an index into commandHistory.
@@ -433,13 +487,17 @@ private fun CommandBar(state: SessionUiState, session: ImSessionManager, keepLas
         draft = ""
         if (typed.isEmpty()) {
             if (field.text.isNotEmpty()) show("")
-            if (placeholder.isNotEmpty()) session.submitCommand(placeholder, recordHistory = false)
+            if (placeholder.isNotEmpty()) {
+                session.submitCommand(placeholder, recordHistory = false)
+                afterSend()
+            }
             return
         }
         show("")
         if (ImSessionManager.commandPieces(typed).isEmpty()) return
         session.rememberLastCommand(typed)
         session.submitCommand(typed)
+        afterSend()
     }
 
     Surface(color = ChromeBar) {
@@ -450,10 +508,10 @@ private fun CommandBar(state: SessionUiState, session: ImSessionManager, keepLas
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
             IconButton(onClick = ::recallOlder, enabled = history.isNotEmpty()) {
-                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous command", tint = Color.White)
+                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous command", tint = Color.White.matrix())
             }
             IconButton(onClick = ::recallNewer, enabled = historyIndex != -1) {
-                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next command", tint = Color.White)
+                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next command", tint = Color.White.matrix())
             }
             OutlinedTextField(
                 value = field,
@@ -464,10 +522,10 @@ private fun CommandBar(state: SessionUiState, session: ImSessionManager, keepLas
                 singleLine = true,
                 placeholder = {
                     if (placeholder.isNotEmpty()) {
-                        Text(placeholder, fontFamily = TerminalFont, color = NilgiriMuted, maxLines = 1)
+                        Text(placeholder, fontFamily = TerminalFont, color = NilgiriMuted.matrix(), maxLines = 1)
                     }
                 },
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TerminalFont, color = TerminalInk),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TerminalFont, color = ink),
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
                     autoCorrectEnabled = false,
@@ -475,12 +533,13 @@ private fun CommandBar(state: SessionUiState, session: ImSessionManager, keepLas
                 ),
                 keyboardActions = KeyboardActions(onSend = { send() }),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = TerminalInk,
-                    unfocusedTextColor = TerminalInk,
-                    cursorColor = TerminalInk,
+                    focusedTextColor = ink,
+                    unfocusedTextColor = ink,
+                    cursorColor = ink,
                 ),
                 modifier = Modifier
                     .weight(1f)
+                    .focusRequester(focusRequester)
                     .onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when (event.key) {
@@ -501,7 +560,7 @@ private fun CommandBar(state: SessionUiState, session: ImSessionManager, keepLas
                     },
             )
             IconButton(onClick = ::send, enabled = field.text.isNotBlank() || placeholder.isNotEmpty()) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White)
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White.matrix())
             }
         }
     }

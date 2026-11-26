@@ -43,6 +43,7 @@ import net.nilgiri.imclient.data.game.RoomExitListing
 import net.nilgiri.imclient.session.ProgressPulse
 import net.nilgiri.imclient.ui.theme.TerminalFont
 import net.nilgiri.imclient.ui.theme.TerminalInk
+import net.nilgiri.imclient.ui.theme.matrix
 
 /** iOS: hold two seconds, then fade over 0.8 s. */
 private const val FLASH_HOLD_MS = 2_000L
@@ -93,10 +94,10 @@ fun PlayFlashOverlay(
         val sizeDp = (maxOf(72f, minOf(maxWidth.value, maxHeight.value) * 0.28f) * 0.75f)
         val fontSize = with(LocalDensity.current) { sizeDp.dp.toSp() }
         if (death.value > 0.01f) {
-            FlashText("YOU ARE DEAD!", Color.Red.copy(alpha = 0.7f), fontSize, death.value, maxLines = 3)
+            FlashText("YOU ARE DEAD!", Color.Red.copy(alpha = 0.7f).matrix(), fontSize, death.value, maxLines = 3)
         }
         if (award.value > 0.01f && awardText.isNotEmpty()) {
-            FlashText(awardText, Color.Yellow.copy(alpha = 0.7f), fontSize, award.value, maxLines = 1)
+            FlashText(awardText, Color.Yellow.copy(alpha = 0.7f).matrix(), fontSize, award.value, maxLines = 1)
         }
     }
 }
@@ -159,7 +160,10 @@ fun CompassRow(
     exits: RoomExitListing?,
     onSend: (String) -> Unit,
     modifier: Modifier = Modifier,
+    hideLabels: Boolean = false,
 ) {
+    val inkRest = TerminalInk.matrix()
+    val inkLit = Color.White.matrix()
     val lit = remember { mutableStateMapOf<String, Int>() }
     val scope = rememberCoroutineScope()
     Row(modifier.padding(horizontal = 4.dp).padding(top = 4.dp)) {
@@ -171,9 +175,9 @@ fun CompassRow(
             val isLit = usable && lit.containsKey(direction.command)
             val outlined = door == RoomExitListing.Door.Dark && !isLit
             val ink = when {
-                isLit -> Color.White
-                door == RoomExitListing.Door.Closed -> TerminalInk.copy(alpha = 0.38f)
-                else -> TerminalInk
+                isLit -> inkLit
+                door == RoomExitListing.Door.Closed -> inkRest.copy(alpha = 0.38f)
+                else -> inkRest
             }
             val shape = RoundedCornerShape(8.dp)
             Box(
@@ -204,7 +208,8 @@ fun CompassRow(
                     text = direction.label,
                     color = ink,
                     fontFamily = TerminalFont,
-                    modifier = Modifier.alpha(if (showsLetter) 1f else 0f),
+                    // "Hide hot button labels" hides the letter; the plate still lights.
+                    modifier = Modifier.alpha(if (showsLetter && !hideLabels) 1f else 0f),
                 )
             }
         }

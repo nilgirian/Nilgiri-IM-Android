@@ -7,9 +7,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import net.nilgiri.imclient.data.local.CharacterPreferences
+import net.nilgiri.imclient.data.local.PlaySwitch
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.Screen
 import net.nilgiri.imclient.ui.screens.CharacterCreateScreen
@@ -27,7 +35,22 @@ import net.nilgiri.imclient.ui.theme.NilgiriImTheme
 fun NilgiriImApp(session: ImSessionManager) {
     val state by session.state.collectAsStateWithLifecycle()
 
-    NilgiriImTheme {
+    // Port of iOS `CharacterPreferenceScope`: the left-card switches belong to
+    // the character on screen. An empty name (login, a picker with nobody
+    // chosen) keeps the previous character in scope instead of the defaults.
+    val context = LocalContext.current
+    val phone = LocalConfiguration.current.smallestScreenWidthDp < 600
+    val preferences = remember { CharacterPreferences(context) }
+    val lastScope = remember { arrayOfNulls<String>(1) }
+    val named = state.character?.trim()?.takeIf { it.isNotEmpty() }
+    val scope = named ?: lastScope[0]
+    SideEffect { if (named != null) lastScope[0] = named }
+    var settings by remember(scope?.lowercase(), phone) { mutableStateOf(preferences.load(scope, phone)) }
+    val onSettingChange: (PlaySwitch, Boolean) -> Unit = { switch, value ->
+        settings = preferences.set(scope, settings, switch, value)
+    }
+
+    NilgiriImTheme(matrix = settings.matrixMode) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
@@ -35,7 +58,12 @@ fun NilgiriImApp(session: ImSessionManager) {
             when (state.screen) {
                 Screen.Login -> LoginScreen(state = state, session = session)
                 Screen.Create -> CharacterCreateScreen(state = state, session = session)
-                Screen.Transcript -> TranscriptScreen(state = state, session = session)
+                Screen.Transcript -> TranscriptScreen(
+                    state = state,
+                    session = session,
+                    settings = settings,
+                    onSettingChange = onSettingChange,
+                )
             }
         }
 

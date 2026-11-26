@@ -21,9 +21,9 @@ sealed interface TranscriptRow {
  * previous colour through.
  *
  * Seqs belong to one session, so create a new renderer when the character
- * on screen changes.
+ * on screen changes, and when Matrix Mode flips ([matrix] shades the paint).
  */
-class TranscriptRenderer {
+class TranscriptRenderer(private val matrix: Boolean = false) {
     private class Entry(
         val signature: Int,
         val start: AnsiState,
@@ -62,7 +62,7 @@ class TranscriptRenderer {
                     start = state,
                     end = Ansi.endingState(line.text, state),
                     columns = columns,
-                    row = TranscriptRow.Mud(id, ansiAnnotatedString(line.text, columns, state)),
+                    row = TranscriptRow.Mud(id, ansiAnnotatedString(line.text, columns, state, matrix)),
                 )
             }
             next[id] = entry
