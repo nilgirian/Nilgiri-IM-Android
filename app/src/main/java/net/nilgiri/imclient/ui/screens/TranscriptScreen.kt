@@ -305,13 +305,21 @@ private fun TranscriptTopBar(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Surface(color = ChromeBar) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        // Name, vitals and status are centred on the bar itself. Both sides
+        // keep the overflow button's width, so the ⋮ on the right does not
+        // pull the text off centre.
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
-            Column(Modifier.weight(1f)) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .padding(horizontal = 48.dp),
+            ) {
                 SessionHeader(state, onOpenPicker = session::openCharacterPicker)
                 Text(
                     text = state.status,
@@ -319,9 +327,10 @@ private fun TranscriptTopBar(
                     color = NilgiriMuted.matrix(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
             }
-            Box {
+            Box(Modifier.align(Alignment.CenterEnd)) {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "Session options", tint = Color.White.matrix())
                 }
