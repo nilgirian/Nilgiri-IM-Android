@@ -155,6 +155,39 @@ data class SinceResponse(
 }
 
 /**
+ * `GET /v1/sessions/{id}/characters`. Names who is already logged in on this
+ * device; bearers stay on the device. Port of iOS `DeviceCharacterList`.
+ */
+data class DeviceCharacterList(
+    val limit: Int,
+    val count: Int,
+    val deviceBound: Boolean,
+    val characters: List<DeviceCharacter>,
+) {
+    data class DeviceCharacter(val sessionId: String, val character: String, val active: Boolean)
+
+    companion object {
+        fun parse(json: Json, text: String): DeviceCharacterList? {
+            val obj = JsonFields.parseObject(json, text) ?: return null
+            val characters = (obj["characters"] as? JsonArray)?.mapNotNull { element ->
+                val entry = element as? JsonObject ?: return@mapNotNull null
+                DeviceCharacter(
+                    sessionId = JsonFields.string(entry, "sessionId").orEmpty(),
+                    character = JsonFields.string(entry, "character").orEmpty(),
+                    active = JsonFields.lenientBool(entry, "active") ?: false,
+                )
+            }.orEmpty()
+            return DeviceCharacterList(
+                limit = JsonFields.count(obj, "limit") ?: DEVICE_CHARACTER_LIMIT,
+                count = JsonFields.count(obj, "count") ?: 0,
+                deviceBound = JsonFields.lenientBool(obj, "deviceBound") ?: false,
+                characters = characters,
+            )
+        }
+    }
+}
+
+/**
  * Local disconnect separator text. `Oct 23, 2026 17:14:32` in en_US, 24-hour,
  * always in the device's current zone, matching `DisconnectSeparator.stamp`.
  */

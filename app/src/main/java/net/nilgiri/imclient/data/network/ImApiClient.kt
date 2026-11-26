@@ -99,6 +99,10 @@ class ImApiClient(
     suspend fun since(sessionId: String, token: String, seq: Long): HttpResult =
         execute(http, get(ImServer.sessionUrl(sessionId, ImServer.Paths.since(seq)), token))
 
+    /** `GET /v1/sessions/{id}/characters`. Status handling is the caller's. */
+    suspend fun characters(sessionId: String, token: String): HttpResult =
+        execute(http, get(ImServer.sessionUrl(sessionId, ImServer.Paths.CHARACTERS), token))
+
     /**
      * `POST /v1/sessions/{id}{action}` with a JSON body. Returns the 2xx body.
      * Throws [HttpFailure] for any other status, [IOException] for transport.
