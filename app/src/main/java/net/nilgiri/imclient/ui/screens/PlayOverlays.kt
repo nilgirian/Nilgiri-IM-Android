@@ -1,0 +1,212 @@
+package net.nilgiri.imclient.ui.screens
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import net.nilgiri.imclient.data.game.RoomExitListing
+import net.nilgiri.imclient.session.ProgressPulse
+import net.nilgiri.imclient.ui.theme.TerminalFont
+import net.nilgiri.imclient.ui.theme.TerminalInk
+
+/** iOS: hold two seconds, then fade over 0.8 s. */
+private const val FLASH_HOLD_MS = 2_000L
+private const val FLASH_FADE_MS = 800
+
+/**
+ * `YOU ARE DEAD!` (red) and `+87 XP!` / `LEVEL!` (yellow) over the
+ * transcript, a third of the way down. Port of iOS `DeathFlash` /
+ * `AwardFlash`: awards queue and play one at a time; neither takes taps.
+ * Ids seen when this screen appears are not replayed.
+ */
+@Composable
+fun PlayFlashOverlay(
+    deathBannerId: Int,
+    progressPulse: ProgressPulse?,
+    modifier: Modifier = Modifier,
+) {
+    val death = remember { Animatable(0f) }
+    var seenDeath by remember { mutableIntStateOf(deathBannerId) }
+    LaunchedEffect(deathBannerId) {
+        if (deathBannerId == seenDeath || deathBannerId <= 0) return@LaunchedEffect
+        seenDeath = deathBannerId
+        death.snapTo(1f)
+        delay(FLASH_HOLD_MS)
+        death.animateTo(0f, tween(FLASH_FADE_MS, easing = LinearOutSlowInEasing))
+    }
+
+    val awards = remember { Channel<String>(Channel.UNLIMITED) }
+    val award = remember { Animatable(0f) }
+    var awardText by remember { mutableStateOf("") }
+    var seenPulse by remember { mutableIntStateOf(progressPulse?.id ?: 0) }
+    LaunchedEffect(progressPulse?.id) {
+        val pulse = progressPulse ?: return@LaunchedEffect
+        if (pulse.id == seenPulse) return@LaunchedEffect
+        seenPulse = pulse.id
+        pulse.messages.forEach { awards.trySend(it) }
+    }
+    LaunchedEffect(awards) {
+        for (message in awards) {
+            awardText = message
+            award.snapTo(1f)
+            delay(FLASH_HOLD_MS)
+            award.animateTo(0f, tween(FLASH_FADE_MS, easing = LinearOutSlowInEasing))
+        }
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val sizeDp = (maxOf(72f, minOf(maxWidth.value, maxHeight.value) * 0.28f) * 0.75f)
+        val fontSize = with(LocalDensity.current) { sizeDp.dp.toSp() }
+        if (death.value > 0.01f) {
+            FlashText("YOU ARE DEAD!", Color.Red.copy(alpha = 0.7f), fontSize, death.value, maxLines = 3)
+        }
+        if (award.value > 0.01f && awardText.isNotEmpty()) {
+            FlashText(awardText, Color.Yellow.copy(alpha = 0.7f), fontSize, award.value, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun FlashText(
+    text: String,
+    color: Color,
+    fontSize: TextUnit,
+    opacity: Float,
+    maxLines: Int,
+) {
+    Text(
+        text = text,
+        color = color,
+        fontSize = fontSize,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+        maxLines = maxLines,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .alpha(opacity)
+            // Centre the text on the upper third of the transcript.
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                val height = if (constraints.hasBoundedHeight) constraints.maxHeight else placeable.height
+                layout(constraints.maxWidth, height) {
+                    val y = (height / 3 - placeable.height / 2).coerceAtLeast(0)
+                    placeable.place((constraints.maxWidth - placeable.width) / 2, y)
+                }
+            },
+    )
+}
+
+/** Hot-button plate: white 0.20 over the bar, 0.42 while lit (iOS `Chrome`). */
+private val PlateRest = Color.White.copy(alpha = 0.20f)
+private val PlateLit = Color.White.copy(alpha = 0.42f)
+
+private data class Direction(val label: String, val command: String)
+
+private val COMPASS = listOf(
+    Direction("N", "north"),
+    Direction("S", "south"),
+    Direction("W", "west"),
+    Direction("E", "east"),
+    Direction("U", "up"),
+    Direction("D", "down"),
+)
+
+/**
+ * Compass row from iOS `ActionPanel`, driven by the last room-exit listing.
+ * Before any listing every letter works. Afterwards an unnamed direction is
+ * blank and inert, a closed door is grey and inert, a dark exit is outlined
+ * and still sends, and a tap lights the plate for a quarter second. The
+ * command sent is the direction word.
+ */
+@Composable
+fun CompassRow(
+    exits: RoomExitListing?,
+    onSend: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lit = remember { mutableStateMapOf<String, Int>() }
+    val scope = rememberCoroutineScope()
+    Row(modifier.padding(horizontal = 4.dp).padding(top = 4.dp)) {
+        COMPASS.forEach { direction ->
+            val known = exits != null
+            val door = exits?.door(direction.command)
+            val showsLetter = !known || door != null
+            val usable = !known || door == RoomExitListing.Door.Open || door == RoomExitListing.Door.Dark
+            val isLit = usable && lit.containsKey(direction.command)
+            val outlined = door == RoomExitListing.Door.Dark && !isLit
+            val ink = when {
+                isLit -> Color.White
+                door == RoomExitListing.Door.Closed -> TerminalInk.copy(alpha = 0.38f)
+                else -> TerminalInk
+            }
+            val shape = RoundedCornerShape(8.dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(3.dp)
+                    .then(
+                        if (outlined) {
+                            Modifier.border(BorderStroke(1.dp, PlateRest), shape)
+                        } else {
+                            Modifier.background(if (isLit) PlateLit else PlateRest, shape)
+                        },
+                    )
+                    .clickable(enabled = usable) {
+                        val token = (lit[direction.command] ?: 0) + 1
+                        lit[direction.command] = token
+                        scope.launch {
+                            delay(250)
+                            if (lit[direction.command] == token) lit.remove(direction.command)
+                        }
+                        onSend(direction.command)
+                    }
+                    .semantics { contentDescription = direction.command }
+                    .padding(vertical = 10.dp),
+            ) {
+                Text(
+                    text = direction.label,
+                    color = ink,
+                    fontFamily = TerminalFont,
+                    modifier = Modifier.alpha(if (showsLetter) 1f else 0f),
+                )
+            }
+        }
+    }
+}

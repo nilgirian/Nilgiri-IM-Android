@@ -40,6 +40,23 @@ class SessionStore(context: Context) {
     fun setLastSeq(character: String?, seq: Long) =
         prefs.edit().putString(scoped(Key.LAST_SEQ, character), seq.toString()).apply()
 
+    // ---- Header vitals (per character) --------------------------------------
+
+    /** `hp,mana,moves[,condition]` saved for [character], as iOS `im.hmv`. */
+    fun hmv(character: String?): String? = prefs.getString(scoped(Key.HMV, character), null)
+
+    /** Who [hmv] belongs to, as iOS `im.hmvName`. */
+    fun hmvName(character: String?): String? = prefs.getString(scoped(Key.HMV_NAME, character), null)
+
+    fun setHmv(character: String?, stored: String, owner: String) =
+        prefs.edit()
+            .putString(scoped(Key.HMV, character), stored)
+            .putString(scoped(Key.HMV_NAME, character), owner)
+            .apply()
+
+    fun clearHmv(character: String?) =
+        prefs.edit().remove(scoped(Key.HMV, character)).remove(scoped(Key.HMV_NAME, character)).apply()
+
     // ---- Disconnect separator markers (per character) ----------------------
 
     fun disconnectAtMs(character: String?): Long? =
@@ -110,6 +127,8 @@ class SessionStore(context: Context) {
         const val DISCONNECT_SERVER_MS = "im.disconnectServerMs"
         const val SHOWN_DISCONNECT_MS = "im.shownDisconnectMs"
         const val CREATE_CID = "createCID"
+        const val HMV = "im.hmv"
+        const val HMV_NAME = "im.hmvName"
     }
 
     companion object {

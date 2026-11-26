@@ -21,6 +21,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import net.nilgiri.imclient.data.game.HmvPrompt
+import net.nilgiri.imclient.data.game.RoomExitScan
 import net.nilgiri.imclient.data.local.NetworkMonitor
 import net.nilgiri.imclient.data.local.SessionSecrets
 import net.nilgiri.imclient.data.local.SessionStore
@@ -125,8 +127,55 @@ class ImSessionManager(
     private var pendingUnpark = false
     private val parkWaiters = mutableListOf<CompletableDeferred<Unit>>()
 
-    /** Bumped in [stopLive]. A since that started earlier belongs to the old session. */
+    /**
+     * Bumped in [stopLive]. A since or stream that started earlier belongs to
+     * the character who was on screen then. Applying it after a switch writes
+     * that character's prompt onto the new one (iOS PR #182).
+     */
     private var liveEpoch = 0
+
+    // ---- Header vitals, death, awards, exits (iOS IMSession) ----
+
+    private var vitals: HmvPrompt.Vitals?
+        get() = current.vitals
+        set(value) = ui { copy(vitals = value) }
+
+    /** Prompt parsed from the batch being applied. Committed once per batch. */
+    private var pendingVitals: HmvPrompt.Vitals? = null
+
+    /**
+     * Seq of the line that last changed the header. Catch-up can hand the
+     * death lines over again after `<2h 100m 94v>` already arrived; an older
+     * seq must not put those counts, or DEAD, back. Seqs belong to one
+     * session, so another character's seq never stays here.
+     */
+    private var headerSeq = 0L
+
+    /** When the death overlay last started (elapsed ms), so one death does not flash twice. */
+    private var deathBannerAtMs: Long? = null
+
+    /** This live batch had a death sentence or a dead prompt. Cleared on commit. */
+    private var liveDeathInBatch = false
+
+    /** Login, resume, or creation is applying its backlog. Depth covers an overlapping poll. */
+    private var reentryDepth = 0
+    private var reentrySawLiveDeath = false
+
+    /** Bumps when a live line adopts DEAD. */
+    private var liveDeathEpoch = 0
+
+    /** [liveDeathEpoch] when the welcome menu was entered. */
+    private var menuDeathEpoch = 0
+
+    /** False until the first login or since body in this process is applied. */
+    private var didApplyEntryBacklog = false
+
+    /** `+87 XP!` / `LEVEL!` from this live batch. Cleared on commit. */
+    private val liveProgress = mutableListOf<String>()
+    private var progressSerial = 0
+
+    /** Long-exit lines seen so far. A block can span server lines. */
+    private var exitScan = RoomExitScan()
     private var pollJob: Job? = null
     private var streamJob: Job? = null
 
@@ -200,6 +249,7 @@ class ImSessionManager(
             token = secrets.token(storedCharacter)
             sessionId = secrets.sessionId(storedCharacter)
             lastSeq = store.lastSeq(storedCharacter)
+            restoreVitals()
         }
         if (token == null || sessionId == null) {
             token = null
@@ -277,6 +327,14 @@ class ImSessionManager(
                 sendLine(piece)
             }
         }
+    }
+
+    /**
+     * One command posted whole: compass directions and hot buttons. No `;`
+     * splitting, and the command history and grey last command stay as they were.
+     */
+    fun sendDirect(command: String) {
+        scope.launch { sendLine(command) }
     }
 
     /** Welcome-menu choice. `1` enters the game. `0` quits and unlinks. */
@@ -421,9 +479,11 @@ class ImSessionManager(
             put("active", true)
             if (includeSince) put("since", lastSeq)
         }
+        beginReentry()
         val result = try {
             api.login(body)
         } catch (e: IOException) {
+            cancelReentry()
             val kind = transportOutage(e)
             if (kind != null) {
                 didAutoLogin = false
@@ -437,13 +497,16 @@ class ImSessionManager(
             // Leave the stored pair in place. Retry resumes it.
             didAutoLogin = false
             reportOutage(kind)
+            cancelReentry()
             return
         }
         if (result.status == 409 && ServerErrors.isDeviceLimit(api.json, result.body)) {
             // No session was created. Do not /close, and do not drop whoever is on screen.
             status = DEVICE_FULL_MESSAGE
+            cancelReentry()
             return
         }
+        if (result.status != 200) cancelReentry()
         if (result.status == 401) {
             // Wrong password leaves the parked session alone. Do not close it.
             val message = ServerErrors.errorField(api.json, result.body) ?: "Login failed (401)"
@@ -470,6 +533,7 @@ class ImSessionManager(
         }
         val login = LoginResponse.parse(api.json, result.body)
         if (login == null) {
+            cancelReentry()
             status = "Login failed."
             return
         }
@@ -480,7 +544,7 @@ class ImSessionManager(
             lines = emptyList()
             lastSeq = 0
         }
-        character = login.character
+        adoptCharacter(login.character)
         token = login.token
         sessionId = login.sessionId
         ui { copy(parked = login.parked ?: false, savedName = name) }
@@ -497,7 +561,7 @@ class ImSessionManager(
             store.clearShownDisconnect(character)
         }
         if (!switching && login.resumed == true && includeSince) {
-            append(login.lines.orEmpty(), serverDisconnectedAt)
+            append(login.lines.orEmpty(), serverDisconnectedAt, adoptDeath = false)
         } else {
             replaceTranscript(
                 login.lines.orEmpty(),
@@ -509,6 +573,8 @@ class ImSessionManager(
                 persistCursor()
             }
         }
+        // Before the next suspension, so a replayed DEAD is gone before the bar paints.
+        endReentry()
         persistAccount()
         settleAfterResume(arrivalAnnouncement(login.character, login.resumed))
     }
@@ -518,7 +584,17 @@ class ImSessionManager(
      * A detached restore has already placed the divider; the caller logs in next.
      */
     private suspend fun resumeDirect(): ResumeOutcome {
-        val outcome = fetchSince()
+        beginReentry()
+        val outcome = fetchSince(adoptDeath = false)
+        when (outcome) {
+            // The since body is history. DEAD in it is not a new death.
+            ResumeOutcome.Ready, ResumeOutcome.Detached, ResumeOutcome.Closed -> endReentry()
+            ResumeOutcome.Superseded -> {
+                cancelReentry()
+                return ResumeOutcome.Superseded
+            }
+            else -> cancelReentry()
+        }
         if (outcome != ResumeOutcome.Ready) return outcome
         // Linkdead resume is already in the game. A session left on the menu
         // shows the panel and does not send 1.
@@ -532,7 +608,12 @@ class ImSessionManager(
         return ResumeOutcome.Ready
     }
 
-    private suspend fun fetchSince(): ResumeOutcome {
+    /**
+     * `adoptDeath` is false for the login and launch backlog. The steady
+     * poll keeps the default, so a death that arrives while playing still
+     * updates the header when the stream is down.
+     */
+    private suspend fun fetchSince(adoptDeath: Boolean = true): ResumeOutcome {
         val bearer = token
         val owner = sessionId
         if (bearer == null || owner.isNullOrEmpty()) return ResumeOutcome.Rejected
@@ -558,7 +639,7 @@ class ImSessionManager(
                 if (lines.isEmpty()) {
                     replaceTranscript(since.lines, since.disconnectedAt)
                 } else {
-                    append(since.lines, since.disconnectedAt)
+                    append(since.lines, since.disconnectedAt, adoptDeath)
                 }
                 applyArrivedMenu(since.menu, since.state, MenuWhenAbsent.Keep)
                 when {
@@ -579,8 +660,21 @@ class ImSessionManager(
         if (token == null || sessionId == null) return
         val epoch = liveEpoch
         val owner = sessionId
-        val outcome = fetchSince()
-        if (epoch != liveEpoch || sessionId != owner) return
+        // Launch resume can fail before any line is applied. The next poll
+        // is still that backlog: a death in it must not stick on the bar.
+        val staleBacklog = !didApplyEntryBacklog
+        if (staleBacklog) beginReentry()
+        val outcome = fetchSince(adoptDeath = !staleBacklog)
+        if (epoch != liveEpoch || sessionId != owner) {
+            if (staleBacklog) cancelReentry()
+            return
+        }
+        if (staleBacklog) {
+            when (outcome) {
+                ResumeOutcome.Ready, ResumeOutcome.Detached, ResumeOutcome.Closed -> endReentry()
+                else -> cancelReentry()
+            }
+        }
         when (outcome) {
             ResumeOutcome.Ready -> {
                 didAutoLogin = false
@@ -813,8 +907,12 @@ class ImSessionManager(
         }
         clearSessionSecrets()
         lines = emptyList()
+        forgetRoomExits()
         lastSeq = 0
         menuExit = false
+        pendingVitals = null
+        vitals = null
+        headerSeq = 0
         token = null
         sessionId = null
         ui {
@@ -1160,14 +1258,16 @@ class ImSessionManager(
             passwordOwner = null
         }
         didAutoLogin = true
-        character = nextCharacter
+        adoptCharacter(nextCharacter)
         token = login.token
         sessionId = login.sessionId
         ui { copy(parked = login.parked ?: false, savedName = nextCharacter) }
         applyArrivedMenu(login.menu, login.state, MenuWhenAbsent.Menu)
         store.clearDisconnectMarker(character)
         store.clearShownDisconnect(character)
+        beginReentry()
         replaceTranscript(login.lines.orEmpty(), serverDisconnectedAt = null, trustCursor = false)
+        endReentry()
         persistAccount()
         settleAfterResume(arrivalAnnouncement(nextCharacter, login.resumed))
     }
@@ -1430,33 +1530,295 @@ class ImSessionManager(
     ) {
         // Another character's saved cursor is not a gap in this transcript.
         val seenSeq = if (trustCursor) lastSeq else 0L
+        exitScan.reset()
         val shown = ArrayList<LineDto>(incoming.size)
         var maxSeq = 0L
         for (line in incoming) {
             if (line.seq > maxSeq) maxSeq = line.seq
-            if (shouldShow(line)) shown.add(line)
+            val shownLine = presentable(line, live = false, adoptDeath = false) ?: continue
+            exitScan.consume(shownLine.text)
+            shown.add(shownLine)
         }
+        noteRoomExits()
+        commitVitals()
         lastSeq = maxSeq
         val window = if (shown.size > MAX_LINES) shown.subList(shown.size - MAX_LINES, shown.size) else shown
         lines = trimmed(applyingDisconnectSeparator(window, seenSeq, serverDisconnectedAt))
         persistCursor()
     }
 
-    private fun append(incoming: List<LineDto>, serverDisconnectedAt: Long? = null) {
+    private fun append(
+        incoming: List<LineDto>,
+        serverDisconnectedAt: Long? = null,
+        adoptDeath: Boolean = true,
+    ) {
         val seenSeq = lastSeq
         val next = ArrayList(lines)
         for (line in incoming) {
-            // A repeated seq (poll and stream overlap) is not shown twice.
-            if (line.seq <= lastSeq) continue
-            lastSeq = line.seq
-            if (shouldShow(line)) next.add(line)
+            // A prompt-only update can reuse a seq the scroll already showed,
+            // or a later poll can repeat the death lines. Header changes still
+            // run; the scroll does not gain a second copy.
+            val fresh = line.seq > lastSeq
+            if (fresh) lastSeq = line.seq
+            val shownLine = presentable(line, live = fresh, adoptDeath = fresh && adoptDeath) ?: continue
+            if (fresh) {
+                exitScan.consume(shownLine.text)
+                next.add(shownLine)
+            }
         }
+        noteRoomExits()
+        commitVitals()
         val updated = trimmed(applyingDisconnectSeparator(next, seenSeq, serverDisconnectedAt))
         if (updated != lines) lines = updated
         persistCursor()
     }
 
     private fun shouldShow(line: LineDto): Boolean = !line.text.contains("Do you want text color")
+
+    /** Publishes the listing the scanner committed, if it changed. */
+    private fun noteRoomExits() {
+        val scanned = exitScan.listing
+        if (scanned != current.roomExits) ui { copy(roomExits = scanned) }
+    }
+
+    /** Drops a listing with the transcript it came from. */
+    private fun forgetRoomExits() {
+        exitScan.reset()
+        if (current.roomExits != null) ui { copy(roomExits = null) }
+    }
+
+    // =====================================================================
+    // HMV header, death, awards (port of IMSession `presentable` and friends)
+    // =====================================================================
+
+    /**
+     * Drops the colour question and a line that is only an HMV prompt. A
+     * prompt fused with other text keeps that text. The newest prompt in the
+     * batch is remembered for the header. `live` is false while replacing a
+     * buffer, so an old death or award does not flash. `adoptDeath` is false
+     * for a login, resume, or full-buffer replay.
+     */
+    private fun presentable(line: LineDto, live: Boolean, adoptDeath: Boolean = true): LineDto? {
+        if (!shouldShow(line)) return null
+        val stripped = HmvPrompt.strip(line.text)
+        val announced = HmvPrompt.announcedAlarm(line.text)
+        if (line.seq >= headerSeq) {
+            val found = stripped.vitals
+            if (found != null) {
+                // Stun and incapacitated merge onto the prompt first. A dead
+                // prompt from a backlog is dropped, and a living prompt
+                // replaces every count, including an old DEAD.
+                val merged = mergingDowned(found, announced)
+                val header = adoptingHeaderPrompt(merged, adoptDeath)
+                acceptHeader(line, header)
+                if (header?.isDead == true) noteLiveDeathAdopted()
+            } else if (announced != null) {
+                val base = pendingVitals ?: vitals
+                if (base != null && !base.isDead) acceptHeader(line, base.copy(condition = announced))
+            }
+        }
+        noteDeath(line, live, stripped.vitals, adoptDeath)
+        noteProgress(stripped.text, live)
+        if (stripped.text.isEmpty()) return null
+        if (stripped.text == line.text) return line
+        return line.copy(text = stripped.text)
+    }
+
+    /** A dead prompt is current only for a live batch. A living one replaces the header. */
+    private fun adoptingHeaderPrompt(found: HmvPrompt.Vitals, adoptDeath: Boolean): HmvPrompt.Vitals? {
+        if (found.isDead) return if (adoptDeath) found else null
+        return HmvPrompt.Vitals(found.hp, found.mana, found.moves, found.condition)
+    }
+
+    /**
+     * The sequence gate (iOS PR #182): takes this line as the header only
+     * when it is not older than the prompt already showing. Null clears a
+     * backlog death only when that sentence is strictly newer.
+     */
+    private fun acceptHeader(line: LineDto, next: HmvPrompt.Vitals?) {
+        if (next == null) {
+            if (line.seq <= headerSeq) return
+        } else {
+            if (line.seq < headerSeq) return
+        }
+        headerSeq = line.seq
+        pendingVitals = next
+    }
+
+    /**
+     * Death is a header flag. The overlay waits until the batch commits. A
+     * backlog does not set the flag or start the overlay. A sentence older
+     * than the current prompt does not touch the header.
+     */
+    private fun noteDeath(line: LineDto, live: Boolean, prompt: HmvPrompt.Vitals?, adoptDeath: Boolean) {
+        if (HmvPrompt.announcesDeath(line.text)) {
+            if (line.seq < headerSeq) return
+            if (adoptDeath) {
+                val base = pendingVitals ?: vitals
+                if (base != null && !base.isDead) {
+                    acceptHeader(line, base.copy(condition = "DEAD"))
+                } else {
+                    headerSeq = line.seq
+                }
+                noteLiveDeathAdopted()
+                if (live) liveDeathInBatch = true
+            } else {
+                // The counts sitting with this sentence are the old death.
+                acceptHeader(line, null)
+            }
+            return
+        }
+        if (live && adoptDeath && prompt?.isDead == true) liveDeathInBatch = true
+    }
+
+    private fun noteLiveDeathAdopted() {
+        liveDeathEpoch += 1
+        if (reentryDepth > 0) reentrySawLiveDeath = true
+    }
+
+    private fun noteProgress(text: String, live: Boolean) {
+        if (!live) return
+        liveProgress.addAll(HmvPrompt.progressBanners(text))
+    }
+
+    private fun commitProgress() {
+        if (liveProgress.isEmpty()) return
+        val notices = liveProgress.toList()
+        liveProgress.clear()
+        progressSerial += 1
+        ui { copy(progressPulse = ProgressPulse(progressSerial, notices)) }
+    }
+
+    /**
+     * A stun or incapacitated sentence is not in the prompt. Keep that label
+     * on the latest counts until the prompt names another downed state, or
+     * hit points come back above zero.
+     */
+    private fun mergingDowned(prompt: HmvPrompt.Vitals, announced: String?): HmvPrompt.Vitals {
+        if (prompt.isDead || prompt.alarm != null) return prompt
+        val prior = pendingVitals ?: vitals
+        val label = announced ?: prior?.heldDownedLabel ?: return prompt
+        if (announced == null && prior != null && prompt.hp > prior.hp && prompt.hp > 0) return prompt
+        return prompt.copy(condition = label)
+    }
+
+    private fun pulseDeathBanner() {
+        val now = System.nanoTime() / 1_000_000
+        val last = deathBannerAtMs
+        if (last != null && now - last < DEATH_BANNER_DEBOUNCE_MS) return
+        deathBannerAtMs = now
+        ui { copy(deathBannerId = deathBannerId + 1) }
+    }
+
+    private fun commitVitals() {
+        val died = liveDeathInBatch
+        liveDeathInBatch = false
+        val found = pendingVitals
+        if (found != null) {
+            pendingVitals = null
+            val owner = character ?: name
+            if (vitals != found) {
+                vitals = found
+                if (owner.isNotEmpty()) store.setHmv(owner, found.stored, owner)
+            }
+            onVitalsCommitted(owner, found)
+        }
+        // Flash when this batch died and no later prompt shows them alive.
+        val stillDead = vitals?.isDead ?: true
+        if (died && stillDead) pulseDeathBanner()
+        commitProgress()
+    }
+
+    /** Hook for the roster copy of this character's header. */
+    private fun onVitalsCommitted(owner: String, found: HmvPrompt.Vitals) = Unit
+
+    private fun restoreVitals() {
+        val owner = character ?: name
+        if (owner.isEmpty()) return
+        savedVitals(owner)?.let {
+            vitals = it
+            return
+        }
+        // Relaunch is not a live death. Drop saved DEAD counts.
+        val raw = store.hmv(owner) ?: return
+        val heldName = store.hmvName(owner) ?: return
+        if (!heldName.equals(owner, ignoreCase = true)) return
+        val found = HmvPrompt.Vitals.parse(raw) ?: return
+        if (found.isDead) store.clearHmv(owner)
+    }
+
+    /** Living prompt saved for [owner]. A stored DEAD is not current. */
+    private fun savedVitals(owner: String): HmvPrompt.Vitals? {
+        if (owner.isEmpty()) return null
+        val raw = store.hmv(owner) ?: return null
+        val heldName = store.hmvName(owner) ?: return null
+        if (!heldName.equals(owner, ignoreCase = true)) return null
+        val found = HmvPrompt.Vitals.parse(raw) ?: return null
+        return if (found.isDead) null else found
+    }
+
+    /** Login, resume, or creation is about to apply its backlog. */
+    private fun beginReentry() {
+        if (reentryDepth == 0) reentrySawLiveDeath = false
+        reentryDepth += 1
+    }
+
+    /** The backlog was applied. A DEAD header this entry did not confirm live is dropped. */
+    private fun endReentry() {
+        if (reentryDepth <= 0) return
+        reentryDepth -= 1
+        if (reentryDepth != 0) return
+        if (!reentrySawLiveDeath) clearStaleDeath()
+        reentrySawLiveDeath = false
+        didApplyEntryBacklog = true
+    }
+
+    /** The attempt failed before a backlog was applied. Leave the header. */
+    private fun cancelReentry() {
+        if (reentryDepth <= 0) return
+        reentryDepth -= 1
+        if (reentryDepth != 0) return
+        reentrySawLiveDeath = false
+    }
+
+    /** Removes a DEAD header and its saved copy. A living prompt is kept. */
+    private fun clearStaleDeath() {
+        if (vitals?.isDead != true) return
+        vitals = null
+        pendingVitals = null
+        store.clearHmv(character ?: name)
+    }
+
+    /**
+     * The login echo becomes the character on screen. A different character
+     * gets their own header and a fresh seq gate (iOS PR #182), so the
+     * previous session's higher seq cannot block this one's prompts.
+     */
+    private fun adoptCharacter(next: String?) {
+        val previous = character
+        character = next
+        if (next.isNullOrEmpty()) return
+        if (previous != null && !previous.equals(next, ignoreCase = true)) {
+            restoreHeader(next)
+            return
+        }
+        val heldName = store.hmvName(next) ?: return
+        if (heldName.equals(next, ignoreCase = true)) return
+        vitals = null
+        headerSeq = 0
+        store.clearHmv(next)
+    }
+
+    /** Shows [owner]'s own prompt, or clears the bar, with the seq gate back at zero. */
+    private fun restoreHeader(owner: String) {
+        pendingVitals = null
+        liveDeathInBatch = false
+        headerSeq = 0
+        vitals = heldVitals(owner) ?: savedVitals(owner)
+    }
+
+    /** Living vitals held in memory for [owner]; the roster fills this in. */
+    private fun heldVitals(owner: String): HmvPrompt.Vitals? = null
 
     private fun trimmed(source: List<LineDto>): List<LineDto> {
         if (source.size <= MAX_LINES) return source
@@ -1551,6 +1913,22 @@ class ImSessionManager(
 
     /** `menu` wins when both fields arrive. `state` is `menu` or `playing`. */
     private fun applyArrivedMenu(menu: Boolean?, state: String?, whenAbsent: MenuWhenAbsent) {
+        val wasMenu = atMenu
+        applyMenuValue(menu, state, whenAbsent)
+        noteMenuTransition(wasMenu)
+    }
+
+    /**
+     * Entering the menu remembers which live death had already happened.
+     * Leaving it drops a DEAD header from before the menu unless a live line
+     * said dead again since.
+     */
+    private fun noteMenuTransition(wasMenu: Boolean) {
+        if (atMenu && !wasMenu) menuDeathEpoch = liveDeathEpoch
+        if (wasMenu && !atMenu && liveDeathEpoch == menuDeathEpoch) clearStaleDeath()
+    }
+
+    private fun applyMenuValue(menu: Boolean?, state: String?, whenAbsent: MenuWhenAbsent) {
         when {
             menu != null -> atMenu = menu
             state != null -> when (state.trim().lowercase()) {
@@ -1693,6 +2071,9 @@ class ImSessionManager(
         private const val LIVE_STATUS = "Live. Full transcript while the app is open."
         private const val STREAM_DROPPED_STATUS = "Live stream dropped; polling catch-up."
         private const val COMMAND_HISTORY_LIMIT = 100
+
+        /** iOS: a prompt and the death sentence within 2.5 s start one overlay. */
+        private const val DEATH_BANNER_DEBOUNCE_MS = 2_500L
 
         /** TinTin++ `;` separator, as iOS `CommandSeparator.pieces`. */
         fun commandPieces(line: String): List<String> =

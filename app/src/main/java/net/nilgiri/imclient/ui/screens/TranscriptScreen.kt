@@ -111,16 +111,26 @@ fun TranscriptScreen(
             .imePadding(),
     ) {
         TranscriptTopBar(state, session)
-        Transcript(
-            state = state,
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-        )
+        ) {
+            Transcript(state = state, modifier = Modifier.fillMaxSize())
+            PlayFlashOverlay(
+                deathBannerId = state.deathBannerId,
+                progressPulse = state.progressPulse,
+            )
+        }
         if (state.atMenu) {
             GameMenuPanel(state, session)
         } else {
-            CommandBar(state, session)
+            Surface(color = ChromeBar) {
+                Column {
+                    CompassRow(exits = state.roomExits, onSend = session::sendDirect)
+                    CommandBar(state, session)
+                }
+            }
         }
     }
 }
@@ -136,13 +146,7 @@ private fun TranscriptTopBar(state: SessionUiState, session: ImSessionManager) {
                 .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         ) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = state.character ?: state.name.ifEmpty { "Nilgiri" },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                SessionHeader(state)
                 Text(
                     text = state.status,
                     style = MaterialTheme.typography.bodySmall,
@@ -171,6 +175,47 @@ private fun TranscriptTopBar(state: SessionUiState, session: ImSessionManager) {
                         },
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Character name with the latest prompt beside it: `Sin  30h 100m 97v`.
+ * A downed condition is bold red (`STUNNED`, `DEAD`, `INCAPACITATED`).
+ * Port of iOS `sessionHeader`.
+ */
+@Composable
+private fun SessionHeader(state: SessionUiState) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = state.character ?: state.name.ifEmpty { "IM" },
+            style = MaterialTheme.typography.titleMedium,
+            fontFamily = TerminalFont,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        state.vitals?.let { vitals ->
+            Text(
+                text = vitals.label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = TerminalFont,
+                fontWeight = FontWeight.Medium,
+                color = Color.Yellow,
+                maxLines = 1,
+            )
+            vitals.alarm?.let { alarm ->
+                Text(
+                    text = alarm,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = TerminalFont,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.Red,
+                    maxLines = 1,
+                )
             }
         }
     }

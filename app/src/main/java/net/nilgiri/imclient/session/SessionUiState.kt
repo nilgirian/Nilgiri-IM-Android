@@ -1,5 +1,7 @@
 package net.nilgiri.imclient.session
 
+import net.nilgiri.imclient.data.game.HmvPrompt
+import net.nilgiri.imclient.data.game.RoomExitListing
 import net.nilgiri.imclient.data.model.CreateLogSection
 import net.nilgiri.imclient.data.model.CreateStep
 import net.nilgiri.imclient.data.model.LineDto
@@ -11,6 +13,9 @@ enum class Screen {
     Create,
     Transcript,
 }
+
+/** One batch of `+87 XP!` / `LEVEL!` overlays, in transcript order. iOS `ProgressPulse`. */
+data class ProgressPulse(val id: Int, val messages: List<String>)
 
 /** Default status line, as in `IMSession.status`. */
 const val DEFAULT_STATUS = "Parked on the IM server when this app is in the background."
@@ -46,6 +51,17 @@ data class SessionUiState(
     val parked: Boolean = false,
     /** Transcript rows: server lines plus local disconnect separators. */
     val lines: List<LineDto> = emptyList(),
+    /**
+     * Last HMV prompt that is still current, for the header. A saved or
+     * catch-up DEAD is not current; a live line has to say dead again.
+     */
+    val vitals: HmvPrompt.Vitals? = null,
+    /** Bumps when a line that just arrived says the character died. */
+    val deathBannerId: Int = 0,
+    /** Awards from lines that just arrived. A replaced transcript does not set it. */
+    val progressPulse: ProgressPulse? = null,
+    /** Latest long-exit listing. Null until one has been read. */
+    val roomExits: RoomExitListing? = null,
     /** Commands sent from the input bar this session, oldest first. */
     val commandHistory: List<String> = emptyList(),
 
