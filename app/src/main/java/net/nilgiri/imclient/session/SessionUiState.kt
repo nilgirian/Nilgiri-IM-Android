@@ -1,5 +1,7 @@
 package net.nilgiri.imclient.session
 
+import net.nilgiri.imclient.data.model.CreateLogSection
+import net.nilgiri.imclient.data.model.CreateStep
 import net.nilgiri.imclient.data.model.LineDto
 import net.nilgiri.imclient.data.model.OutageKind
 
@@ -46,9 +48,30 @@ data class SessionUiState(
     val lines: List<LineDto> = emptyList(),
     /** Commands sent from the input bar this session, oldest first. */
     val commandHistory: List<String> = emptyList(),
+
+    // ---- Character creation (iOS `creating`, `createStep`, ...) ----
+
+    /** Name/email form, then the creation wizard. */
+    val creating: Boolean = false,
+    val createName: String = "",
+    val createEmail: String = "",
+    /** Error on the name/email form, or on a step when no step is up yet. */
+    val createError: String? = null,
+    /** ANSI greeting for the wizard. Non-null once the server accepted name/email. */
+    val createGreeting: String? = null,
+    val createStep: CreateStep? = null,
+    /** Bumped for every decoded step so the wizard resets its fields, including a reroll. */
+    val createStepSerial: Int = 0,
+    /** One section per server step whose info was copied, in arrival order. */
+    val createLog: List<CreateLogSection> = emptyList(),
+    val createBusy: Boolean = false,
 ) {
     val screen: Screen
-        get() = if (signedIn) Screen.Transcript else Screen.Login
+        get() = when {
+            signedIn -> Screen.Transcript
+            creating -> Screen.Create
+            else -> Screen.Login
+        }
 
     /** True when Enter should try the saved bearer token before posting a login. */
     val offersResume: Boolean

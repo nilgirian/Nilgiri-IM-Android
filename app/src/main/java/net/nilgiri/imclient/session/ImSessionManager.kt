@@ -13,12 +13,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import net.nilgiri.imclient.data.local.NetworkMonitor
 import net.nilgiri.imclient.data.local.SessionSecrets
 import net.nilgiri.imclient.data.local.SessionStore
+import net.nilgiri.imclient.data.model.CreateLogSection
+import net.nilgiri.imclient.data.model.CreateStep
 import net.nilgiri.imclient.data.model.DEVICE_FULL_MESSAGE
 import net.nilgiri.imclient.data.model.DisconnectSeparator
 import net.nilgiri.imclient.data.model.JsonFields
@@ -28,6 +33,7 @@ import net.nilgiri.imclient.data.model.OutageKind
 import net.nilgiri.imclient.data.model.ServerErrors
 import net.nilgiri.imclient.data.model.SinceResponse
 import net.nilgiri.imclient.data.network.HttpFailure
+import net.nilgiri.imclient.data.network.HttpResult
 import net.nilgiri.imclient.data.network.ImApiClient
 import net.nilgiri.imclient.data.network.ImServer
 import java.io.IOException
@@ -125,8 +131,28 @@ class ImSessionManager(
     var inForeground: Boolean = true
         private set
 
+    // ---- Character creation (not published) ----
+
+    /** Open creation. Also stored as `createCID` so the next launch can drop a draft. */
+    private var createCid: String? = null
+
+    /** The password just submitted. Stored only after the login body arrives. */
+    private var createPassword: String? = null
+
+    /** Bumped on cancel and on an ended creation so a late response is ignored. */
+    private var createGeneration = 0
+
+    /** Info lines of the last step copied into the log. An error re-send is not copied again. */
+    private var createLogBlock: List<String>? = null
+
+    private enum class CreatePhase { Start, Answer }
+
+    /** What Retry repeats. Creation retries the form, the last answer, or the abort DELETE. */
     private sealed interface OutageFollowUp {
         data object Login : OutageFollowUp
+        data object Create : OutageFollowUp
+        data class Answer(val value: String) : OutageFollowUp
+        data class Delete(val cid: String) : OutageFollowUp
     }
 
     private sealed interface ResumeOutcome {
@@ -274,6 +300,7 @@ class ImSessionManager(
     // =====================================================================
 
     private suspend fun restoreOnLaunchInternal() {
+        discardOrphanedCreation()
         if (token == null || sessionId == null) return
         ui { copy(busy = true) }
         status = "Resuming parked session…"
@@ -335,6 +362,9 @@ class ImSessionManager(
     private suspend fun runFollowUp(followUp: OutageFollowUp) {
         when (followUp) {
             OutageFollowUp.Login -> loginInternal()
+            OutageFollowUp.Create -> startCreationInternal()
+            is OutageFollowUp.Answer -> answerCreationInternal(followUp.value)
+            is OutageFollowUp.Delete -> performDeleteCreation(followUp.cid)
         }
     }
 
@@ -864,6 +894,381 @@ class ImSessionManager(
             if (history.lastOrNull() != text) history.add(text)
             while (history.size > COMMAND_HISTORY_LIMIT) history.removeAt(0)
             copy(commandHistory = history)
+        }
+    }
+
+    // =====================================================================
+    // Character creation (port of the creation half of IMSession.swift)
+    // =====================================================================
+
+    /** Opens the name and email form. The saved character is not copied in. */
+    fun openCharacterCreation() {
+        createGeneration += 1
+        setCreateCid(null)
+        createPassword = null
+        resetCreateLog()
+        ui {
+            copy(
+                createGreeting = null,
+                createStep = null,
+                createError = null,
+                createBusy = false,
+                createName = "",
+                createEmail = "",
+                characterMissing = false,
+                creating = true,
+            )
+        }
+    }
+
+    fun updateCreateName(value: String) = ui { copy(createName = value) }
+
+    fun updateCreateEmail(value: String) = ui { copy(createEmail = value) }
+
+    /** Clear on the name field drops both name and email, like iOS. */
+    fun clearCreateForm() = ui { copy(createName = "", createEmail = "") }
+
+    /** `POST /v1/create` with the trimmed name and email. */
+    fun startCharacterCreation() {
+        scope.launch { startCreationInternal() }
+    }
+
+    /** `POST /v1/create/{cid}/answer` with the chosen value or typed text. */
+    fun answerCharacterCreation(value: String) {
+        scope.launch { answerCreationInternal(value) }
+    }
+
+    /**
+     * Cancel, the creation screen leaving, or the app backgrounding before the
+     * password step. DELETE is fire-and-forget.
+     */
+    fun cancelCharacterCreation() {
+        val cid = createCid
+        createGeneration += 1
+        clearCreationMemory()
+        status = "Character creation cancelled."
+        if (cid != null) deleteCreation(cid)
+    }
+
+    /** Backgrounding cancels creation, except the password step: the player has to read the email. */
+    fun cancelCharacterCreationIfBackgrounded() {
+        if (current.creating && current.createStep?.isPassword != true) cancelCharacterCreation()
+    }
+
+    private suspend fun startCreationInternal() {
+        val trimmedName = current.createName.trim()
+        val trimmedEmail = current.createEmail.trim()
+        if (trimmedName.isEmpty() || trimmedEmail.isEmpty() || current.createBusy) return
+        val generation = createGeneration
+        ui { copy(createBusy = true, createError = null) }
+        try {
+            val http = try {
+                api.createStart(trimmedName, trimmedEmail)
+            } catch (e: IOException) {
+                if (generation != createGeneration) return
+                val kind = transportOutage(e)
+                if (kind != null) {
+                    reportOutage(kind, OutageFollowUp.Create)
+                    return
+                }
+                presentCreateFailure(failureMessage(e), CreatePhase.Start)
+                return
+            }
+            if (generation != createGeneration) {
+                abortLateCreation(http.body)
+                return
+            }
+            OutageKind.creationFormMessage(api.json, http.status, http.body)?.let {
+                presentCreationInlineError(it, CreatePhase.Start)
+                return
+            }
+            OutageKind.http(api.json, http.status, http.body)?.let {
+                reportOutage(it, OutageFollowUp.Create)
+                return
+            }
+            handleCreateHttp(http, CreatePhase.Start, generation)
+        } finally {
+            ui { copy(createBusy = false) }
+        }
+    }
+
+    private suspend fun answerCreationInternal(value: String) {
+        val cid = createCid ?: return
+        if (current.createBusy || value.isEmpty()) return
+        if (current.createStep?.isPassword == true) createPassword = value
+        val generation = createGeneration
+        ui { copy(createBusy = true) }
+        try {
+            val http = try {
+                api.createAnswer(cid, value)
+            } catch (e: IOException) {
+                if (generation != createGeneration) return
+                val kind = transportOutage(e)
+                if (kind != null) {
+                    reportOutage(kind, OutageFollowUp.Answer(value))
+                    return
+                }
+                presentCreateFailure(failureMessage(e), CreatePhase.Answer)
+                return
+            }
+            if (generation != createGeneration) {
+                abortLateCreation(http.body)
+                return
+            }
+            OutageKind.creationFormMessage(api.json, http.status, http.body)?.let {
+                presentCreationInlineError(it, CreatePhase.Answer)
+                return
+            }
+            OutageKind.http(api.json, http.status, http.body)?.let {
+                reportOutage(it, OutageFollowUp.Answer(value))
+                return
+            }
+            handleCreateHttp(http, CreatePhase.Answer, generation)
+        } finally {
+            ui { copy(createBusy = false) }
+        }
+    }
+
+    /**
+     * A body with `token` is the login body and starts the normal session.
+     * Answer 404/410, or a status of aborted/closed, returns to login with the
+     * message. Other errors stay on the form or on the current step.
+     */
+    private suspend fun handleCreateHttp(http: HttpResult, phase: CreatePhase, generation: Int) {
+        if (generation != createGeneration) return
+        if (ServerErrors.isDeviceLimit(api.json, http.body)) {
+            presentCreateFailure(DEVICE_FULL_MESSAGE, phase)
+            return
+        }
+        val obj = JsonFields.parseObject(api.json, http.body) ?: JsonObject(emptyMap())
+        if (phase == CreatePhase.Answer && (http.status == 404 || http.status == 410)) {
+            returnToLogin(errorText(obj, http.status))
+            return
+        }
+        // A login body wins over an ended flag. Final success is the normal session.
+        if (JsonFields.string(obj, "token") != null) {
+            val login = LoginResponse.parse(api.json, obj)
+            if (login != null) {
+                enterCreatedSession(login)
+                return
+            }
+        }
+        if (phase == CreatePhase.Answer) {
+            creationEndedMessage(obj)?.let {
+                returnToLogin(it)
+                return
+            }
+        }
+        val step = CreateStep.parse(obj["step"]) ?: CreateStep.parse(obj)
+        if (step != null) {
+            if (phase == CreatePhase.Start) {
+                val cid = JsonFields.nonBlankString(obj, "cid")
+                if (cid == null) {
+                    ui {
+                        copy(
+                            createError = if (http.isSuccess) {
+                                "Character creation returned an unexpected response."
+                            } else {
+                                errorText(obj, http.status)
+                            },
+                        )
+                    }
+                    return
+                }
+                setCreateCid(cid)
+                val greeting = greetingText(obj["greeting"]) ?: ""
+                ui { copy(createGreeting = greeting) }
+                publishCreateStep(step)
+                ui { copy(createError = null) }
+                return
+            }
+            JsonFields.nonBlankString(obj, "cid")?.let { setCreateCid(it) }
+            greetingText(obj["greeting"])?.let { g -> ui { copy(createGreeting = g) } }
+            publishCreateStep(step)
+            return
+        }
+        val message = errorText(obj, http.status)
+        if (phase == CreatePhase.Answer && isAbortError(message)) {
+            returnToLogin(message)
+            return
+        }
+        presentCreateFailure(message, phase)
+    }
+
+    /** Same session start as a successful login. Finished creation stops on the menu. */
+    private suspend fun enterCreatedSession(login: LoginResponse) {
+        val keptPassword = createPassword
+        val keptName = current.createName.trim()
+        // Clear the id before the wizard leaves, so its disappear hook does not DELETE.
+        setCreateCid(null)
+        val nextCharacter = login.character.ifEmpty { keptName }
+        val previous = character
+        val switching = previous != null && !previous.equals(nextCharacter, ignoreCase = true)
+        if (switching) {
+            stopLive()
+            lastSeq = 0
+            lines = emptyList()
+        }
+        resetCreateLog()
+        createPassword = null
+        ui {
+            copy(
+                creating = false,
+                createGreeting = null,
+                createStep = null,
+                createError = null,
+                createBusy = false,
+                characterMissing = false,
+            )
+        }
+        name = nextCharacter
+        if (!keptPassword.isNullOrEmpty()) {
+            password = keptPassword
+            passwordOwner = null
+        }
+        didAutoLogin = true
+        character = nextCharacter
+        token = login.token
+        sessionId = login.sessionId
+        ui { copy(parked = login.parked ?: false, savedName = nextCharacter) }
+        applyArrivedMenu(login.menu, login.state, MenuWhenAbsent.Menu)
+        store.clearDisconnectMarker(character)
+        store.clearShownDisconnect(character)
+        replaceTranscript(login.lines.orEmpty(), serverDisconnectedAt = null, trustCursor = false)
+        persistAccount()
+        settleAfterResume(arrivalAnnouncement(nextCharacter, login.resumed))
+    }
+
+    private fun returnToLogin(message: String) {
+        createGeneration += 1
+        clearCreationMemory()
+        status = message
+    }
+
+    private fun clearCreationMemory() {
+        setCreateCid(null)
+        resetCreateLog()
+        createPassword = null
+        ui {
+            copy(
+                creating = false,
+                createGreeting = null,
+                createStep = null,
+                createError = null,
+                createBusy = false,
+                characterMissing = false,
+            )
+        }
+    }
+
+    /**
+     * Copies a step's info onto the creation log, including a password step.
+     * An error re-send of the same info is not copied twice. A reroll is.
+     */
+    private fun appendCreateLog(step: CreateStep) {
+        val block = step.info
+        val failed = !step.error.isNullOrEmpty()
+        if (createLogBlock != null && block == createLogBlock && failed) return
+        createLogBlock = block
+        val ansiLines = step.infoAnsi?.takeIf { it.isNotEmpty() }
+        if (block.isEmpty() && ansiLines == null) return
+        ui { copy(createLog = createLog + CreateLogSection(block, ansiLines)) }
+    }
+
+    private fun resetCreateLog() {
+        createLogBlock = null
+        ui { copy(createLog = emptyList()) }
+    }
+
+    /** Every decoded step, including a reroll. An IM server error code is replaced for display. */
+    private fun publishCreateStep(step: CreateStep) {
+        val shown = step.error?.let { step.copy(error = creationErrorCopy(it)) } ?: step
+        ui { copy(createStep = shown, createStepSerial = createStepSerial + 1) }
+        appendCreateLog(shown)
+    }
+
+    private fun setCreateCid(cid: String?) {
+        createCid = cid
+        store.createCid = cid?.takeIf { it.isNotEmpty() }
+    }
+
+    /** A creation left open when the app died. Cleared, then DELETE without waiting. */
+    private fun discardOrphanedCreation() {
+        val cid = store.createCid ?: return
+        store.createCid = null
+        deleteCreation(cid)
+    }
+
+    /** A response that arrived after Cancel. Abort that creation and do not log in. */
+    private fun abortLateCreation(body: String) {
+        val obj = JsonFields.parseObject(api.json, body) ?: return
+        val cid = JsonFields.nonBlankString(obj, "cid") ?: return
+        deleteCreation(cid)
+    }
+
+    /** Busy and MUD-timeout responses stay on the form and on the current step. */
+    private fun presentCreationInlineError(message: String, phase: CreatePhase) {
+        ui { copy(createError = message) }
+        presentCreateFailure(message, phase)
+    }
+
+    private fun presentCreateFailure(message: String, phase: CreatePhase) {
+        val step = current.createStep
+        if (phase == CreatePhase.Start || step == null) {
+            ui { copy(createError = message) }
+            return
+        }
+        ui { copy(createStep = step.copy(error = message)) }
+    }
+
+    private fun creationEndedMessage(obj: JsonObject): String? {
+        val raw = JsonFields.string(obj, "status") ?: JsonFields.string(obj, "state") ?: ""
+        val statusKey = raw.trim().lowercase()
+        val aborted = statusKey == "aborted" || JsonFields.strictBool(obj, "aborted") == true
+        val closed = statusKey == "closed" || JsonFields.strictBool(obj, "closed") == true
+        if (!aborted && !closed) return null
+        JsonFields.string(obj, "error")?.takeIf { it.isNotEmpty() }?.let { return creationErrorCopy(it) }
+        if (statusKey == "aborted" || statusKey == "closed") return raw
+        return if (aborted) "aborted" else "closed"
+    }
+
+    private fun isAbortError(error: String): Boolean {
+        val key = error.trim().lowercase()
+        return key == "aborted" || key == "closed"
+    }
+
+    /** A greeting is one string, or an array of strings joined with newlines. */
+    private fun greetingText(value: JsonElement?): String? {
+        if (value is JsonPrimitive) return if (value.isString) value.content else null
+        if (value is JsonArray) return JsonFields.stringList(value)?.joinToString("\n")
+        return null
+    }
+
+    private fun errorText(obj: JsonObject, status: Int): String {
+        JsonFields.string(obj, "error")?.takeIf { it.isNotEmpty() }?.let { return creationErrorCopy(it) }
+        if (status in 200..299) return "Character creation returned an unexpected response."
+        return "Creation failed ($status)"
+    }
+
+    /** `exists` means the name is taken. Any other string is shown unchanged. */
+    private fun creationErrorCopy(error: String): String =
+        if (error.trim().equals("exists", ignoreCase = true)) "That name has already been taken" else error
+
+    private fun deleteCreation(cid: String) {
+        scope.launch { performDeleteCreation(cid) }
+    }
+
+    /** 404 and 410 mean the creation is already gone, so those stay quiet. */
+    private suspend fun performDeleteCreation(cid: String) {
+        val http = try {
+            api.createDelete(cid)
+        } catch (e: IOException) {
+            transportOutage(e)?.let { reportOutage(it, OutageFollowUp.Delete(cid)) }
+            return
+        }
+        if (http.status == 404 || http.status == 410) return
+        OutageKind.http(api.json, http.status, http.body)?.let {
+            reportOutage(it, OutageFollowUp.Delete(cid))
         }
     }
 

@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.Screen
+import net.nilgiri.imclient.ui.screens.CharacterCreateScreen
 import net.nilgiri.imclient.ui.screens.LoginScreen
 import net.nilgiri.imclient.ui.screens.TranscriptScreen
 import net.nilgiri.imclient.ui.theme.NilgiriImTheme
@@ -33,7 +34,7 @@ fun NilgiriImApp(session: ImSessionManager) {
         ) {
             when (state.screen) {
                 Screen.Login -> LoginScreen(state = state, session = session)
-                Screen.Create -> LoginScreen(state = state, session = session)
+                Screen.Create -> CharacterCreateScreen(state = state, session = session)
                 Screen.Transcript -> TranscriptScreen(state = state, session = session)
             }
         }

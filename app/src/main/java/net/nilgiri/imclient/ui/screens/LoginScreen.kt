@@ -18,7 +18,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,6 +116,22 @@ fun LoginScreen(
                     )
                 }
             }
+            Text(
+                "– OR –",
+                style = MaterialTheme.typography.labelMedium,
+                color = TerminalInk,
+                modifier = Modifier.padding(vertical = 10.dp),
+            )
+            OutlinedButton(
+                onClick = { session.openCharacterCreation() },
+                enabled = !state.busy,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TerminalInk),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Text("Create new character")
+            }
             Spacer(Modifier.height(20.dp))
             Text(
                 text = state.status,
@@ -121,6 +139,16 @@ fun LoginScreen(
                 color = if (state.characterMissing) NilgiriError else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (state.characterMissing) {
+                // The extra offer beside a "not a character yet" login error.
+                TextButton(
+                    onClick = { session.openCharacterCreation() },
+                    enabled = !state.busy,
+                    modifier = Modifier.align(Alignment.Start),
+                ) {
+                    Text("Create new character")
+                }
+            }
         }
     }
 }
