@@ -19,6 +19,22 @@ import net.nilgiri.imclient.session.ImSessionManager
 class NilgiriImApplication : Application() {
     val sessionManager: ImSessionManager by lazy { ImSessionManager(this) }
 
+    /**
+     * True once this process has put up the launch splash (or decided not
+     * to). Lives here, not in the activity or its composition, so a new
+     * activity in the same process (Back then the launcher icon, a trip to
+     * the background, rotation, recreation) never replays the cover.
+     */
+    var launchSplashHandled = false
+        private set
+
+    /** Claims the launch splash for this process: true only on the first call. */
+    fun claimLaunchSplash(): Boolean {
+        if (launchSplashHandled) return false
+        launchSplashHandled = true
+        return true
+    }
+
     override fun onCreate() {
         super.onCreate()
         ProcessLifecycleOwner.get().lifecycle.addObserver(

@@ -43,7 +43,11 @@ import net.nilgiri.imclient.ui.theme.NilgiriImTheme
  * sits above every screen.
  */
 @Composable
-fun NilgiriImApp(session: ImSessionManager, onLightSystemBars: (Boolean) -> Unit = {}) {
+fun NilgiriImApp(
+    session: ImSessionManager,
+    showLaunchSplash: Boolean = false,
+    onLightSystemBars: (Boolean) -> Unit = {},
+) {
     val state by session.state.collectAsStateWithLifecycle()
 
     // Port of iOS `CharacterPreferenceScope`: the left-card switches belong to
@@ -62,8 +66,10 @@ fun NilgiriImApp(session: ImSessionManager, onLightSystemBars: (Boolean) -> Unit
     }
 
     // Launch cover only (iOS PR #183): session restore already started in
-    // MainActivity and is not gated on it. Kept across rotation.
-    var showSplash by rememberSaveable { mutableStateOf(true) }
+    // MainActivity and is not gated on it. MainActivity passes true only on a
+    // cold launch of the process, so returning from the background, tapping
+    // the launcher icon again, or rotating never shows it again.
+    var showSplash by rememberSaveable { mutableStateOf(showLaunchSplash) }
     LaunchedEffect(Unit) {
         if (showSplash) {
             delay(LAUNCH_SPLASH_MS)
