@@ -6,6 +6,8 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +22,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -48,9 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -69,6 +69,7 @@ import net.nilgiri.imclient.data.local.PlaySettings
 import net.nilgiri.imclient.data.local.PlaySwitch
 import net.nilgiri.imclient.ui.theme.TerminalFont
 import net.nilgiri.imclient.ui.theme.matrix
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Which screen edge a side card slides from. */
@@ -126,13 +127,10 @@ fun rememberEdgeDrawerState(): EdgeDrawerState {
 private val MenuGrey = Color(0x8C383838)
 
 /**
- * Full-screen layer for one side card. Only a strip along [edge] takes the
- * opening swipe (24 dp plus the system inset, like iOS), so the log and the
- * bars keep their own touches. The strip is excluded from the system back
- * gesture. While the card is out, the rest of the screen dims by 0.4 ×
- * progress; a tap there, Back, or a swipe toward the edge shuts it.
- * [stripTop] / [stripHeight] limit the strip to part of the screen (the
- * right strip only runs beside the log, as on iOS).
+ * Full-screen layer for one side card. It takes no touches while shut: the
+ * opening swipe comes from [transcriptSwipe] on the log, clear of Android's
+ * back-gesture edges. While the card is out, the rest of the screen dims by
+ * 0.4 × progress; a tap there, Back, or a swipe toward the edge shuts it.
  */
 @Composable
 fun EdgeDrawer(
@@ -140,28 +138,18 @@ fun EdgeDrawer(
     edge: DrawerEdge,
     onOpenChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    stripTop: Dp = 0.dp,
-    stripHeight: Dp? = null,
     content: @Composable ColumnScope.(cardWidth: Dp) -> Unit,
 ) {
     val currentOnOpenChange by rememberUpdatedState(onOpenChange)
     state.onOpenChange = { currentOnOpenChange(it) }
     BackHandler(enabled = state.isOpen) { state.close() }
     val density = LocalDensity.current
-    val layoutDirection = LocalLayoutDirection.current
     BoxWithConstraints(modifier.fillMaxSize()) {
         val cardWidth = min(300.dp, maxWidth * 0.84f)
         state.width = with(density) { cardWidth.toPx() }
         val width = state.width
         val progress = if (width > 0f) (state.travel / width).coerceIn(0f, 1f) else 0f
         val sign = if (edge == DrawerEdge.Start) 1f else -1f
-        val insets = WindowInsets.safeDrawing.asPaddingValues()
-        val sideInset = if (edge == DrawerEdge.Start) {
-            insets.calculateLeftPadding(layoutDirection)
-        } else {
-            insets.calculateRightPadding(layoutDirection)
-        }
-        val stripWidth = maxOf(24.dp, sideInset + 20.dp)
         val drag = Modifier.drawerDrag(state, sign)
 
         if (state.travel > 0f) {
@@ -191,27 +179,79 @@ fun EdgeDrawer(
                 content(cardWidth)
             }
         }
-
-        // The opening strip. Absent while the card is out so it cannot eat
-        // taps meant for the card.
-        if (state.travel < 8f || state.dragging) {
-            Box(
-                Modifier
-                    .align(if (edge == DrawerEdge.Start) Alignment.TopStart else Alignment.TopEnd)
-                    .offset(y = stripTop)
-                    .width(stripWidth)
-                    .then(if (stripHeight != null) Modifier.heightIn(max = stripHeight).fillMaxHeight() else Modifier.fillMaxHeight())
-                    .systemGestureExclusion()
-                    .then(drag),
-            )
-        }
     }
 }
 
 /**
- * Horizontal pan shared by the strip, the dim, and the card. A drag that
- * starts while shut only counts when it moves away from the edge. Release
- * settles open past 45 % of the width, counting a short fling.
+ * Opening swipe for both cards, anywhere over the log: right pulls out
+ * [start] (Keyboard Settings), left pulls out [end] (Action Slots). It runs
+ * after the log and its children see the touch, so it never takes a tap or
+ * a scroll: it gives up as soon as the log claims the drag or the finger
+ * travels a slop vertically first, and only locks once the finger has gone
+ * a slop sideways and that clearly outweighs the vertical movement. From
+ * the lock it consumes the events (cancelling a half-pressed link or hot
+ * button), the card follows the finger, and release settles it open past
+ * 45 % of its width, counting a short fling.
+ */
+fun Modifier.transcriptSwipe(start: EdgeDrawerState, end: EdgeDrawerState): Modifier =
+    pointerInput(start, end) {
+        val slop = viewConfiguration.touchSlop
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            // A card already out (or still sliding) owns the screen.
+            if (start.travel > 0f || end.travel > 0f) return@awaitEachGesture
+            val tracker = VelocityTracker()
+            tracker.addPosition(down.uptimeMillis, down.position)
+            var dx = 0f
+            var dy = 0f
+            var target: EdgeDrawerState? = null
+            var sign = 0f
+            while (target == null) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                    ?: return@awaitEachGesture
+                if (!change.pressed || change.isConsumed) return@awaitEachGesture
+                val delta = change.positionChange()
+                dx += delta.x
+                dy += delta.y
+                tracker.addPosition(change.uptimeMillis, change.position)
+                if (abs(dy) > slop && abs(dy) >= abs(dx)) return@awaitEachGesture
+                if (abs(dx) > slop && abs(dx) > abs(dy) * 1.2f) {
+                    sign = if (dx > 0f) 1f else -1f
+                    target = if (dx > 0f) start else end
+                    change.consume()
+                }
+            }
+            val card = target
+            card.dragging = true
+            var travel = abs(dx) - slop
+            card.follow(travel)
+            var released = false
+            try {
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    if (!change.pressed) {
+                        change.consume()
+                        released = true
+                        break
+                    }
+                    travel += change.positionChange().x * sign
+                    change.consume()
+                    card.follow(travel)
+                }
+            } finally {
+                card.dragging = false
+                val fling = if (released) tracker.calculateVelocity().x * sign * 0.12f else 0f
+                card.settle(card.travel + fling > card.width * 0.45f)
+            }
+        }
+    }
+
+/**
+ * Horizontal pan on the dim and the open card, so a swipe toward the edge
+ * slides it shut. A drag that starts while shut only counts when it moves
+ * away from the edge. Release settles open past 45 % of the width, counting
+ * a short fling.
  */
 private fun Modifier.drawerDrag(state: EdgeDrawerState, sign: Float): Modifier =
     pointerInput(state, sign) {

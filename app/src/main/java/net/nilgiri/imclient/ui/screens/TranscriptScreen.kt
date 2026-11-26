@@ -50,7 +50,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,8 +68,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -137,11 +134,6 @@ fun TranscriptScreen(
     val context = LocalContext.current
     val menu = remember { ActionMenuStore(context) }
     LaunchedEffect(state.character) { menu.reload(state.character) }
-    val density = LocalDensity.current
-    // The log's place on screen: the right-edge strip only runs beside it.
-    var rootTop by remember { mutableFloatStateOf(0f) }
-    var logTop by remember { mutableFloatStateOf(0f) }
-    var logHeight by remember { mutableFloatStateOf(0f) }
     val commandFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -183,8 +175,7 @@ fun TranscriptScreen(
     Box(
         modifier
             .fillMaxSize()
-            .background(NilgiriBlack)
-            .onGloballyPositioned { rootTop = it.positionInRoot().y },
+            .background(NilgiriBlack),
     ) {
         Column(
             modifier = Modifier
@@ -204,22 +195,21 @@ fun TranscriptScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .onGloballyPositioned {
-                        logTop = it.positionInRoot().y
-                        logHeight = it.size.height.toFloat()
-                    },
+                    // Swipe right anywhere on the log for Keyboard Settings,
+                    // left for Action Slots; scrolling and taps win first.
+                    .transcriptSwipe(start = keyboardDrawer, end = actionDrawer),
             ) {
                 Transcript(state = state, modifier = Modifier.fillMaxSize())
                 if (!state.atMenu) {
-                    // Packed to the bottom right of the log, clear of the
-                    // right-edge swipe strip, above the compass row.
+                    // Packed to the bottom right of the log, a thumb's width
+                    // off the bezel, above the compass row.
                     HotButtonStack(
                         buttons = menu.buttons,
                         hideLabels = settings.hideHotButtonLabels,
                         onSend = { button -> ActionShortcut.command(button.text)?.let(sendShortcut) },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(top = 8.dp, end = 28.dp, bottom = 8.dp)
+                            .padding(top = 8.dp, end = 16.dp, bottom = 8.dp)
                             .fillMaxHeight(),
                     )
                 }
@@ -275,8 +265,6 @@ fun TranscriptScreen(
             state = actionDrawer,
             menu = menu,
             showActionHelp = settings.showActionHelp,
-            stripTop = with(density) { (logTop - rootTop).coerceAtLeast(0f).toDp() },
-            stripHeight = with(density) { logHeight.toDp() },
             onOpenChange = {},
             onSend = sendShortcut,
         )
@@ -335,7 +323,7 @@ private fun TranscriptTopBar(
                     Icon(Icons.Filled.MoreVert, contentDescription = "Session options", tint = Color.White.matrix())
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    // The same cards a swipe from the screen edge opens (iOS
+                    // The same cards a sideways swipe on the log opens (iOS
                     // exposes them as accessibility actions).
                     DropdownMenuItem(
                         text = { Text("Keyboard settings") },

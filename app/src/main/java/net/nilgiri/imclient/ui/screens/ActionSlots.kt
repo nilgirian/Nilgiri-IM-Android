@@ -75,7 +75,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -136,8 +135,6 @@ fun ActionSlotsDrawer(
     state: EdgeDrawerState,
     menu: ActionMenuStore,
     showActionHelp: Boolean,
-    stripTop: Dp,
-    stripHeight: Dp,
     onOpenChange: (Boolean) -> Unit,
     onSend: (String) -> Unit,
 ) {
@@ -327,8 +324,6 @@ fun ActionSlotsDrawer(
         state = state,
         edge = DrawerEdge.End,
         onOpenChange = onOpenChange,
-        stripTop = stripTop,
-        stripHeight = stripHeight,
     ) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(
