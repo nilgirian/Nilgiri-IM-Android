@@ -2,6 +2,12 @@ package net.nilgiri.imclient.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Non-secret state that iOS keeps in `UserDefaults`: the last name typed, the
@@ -33,6 +39,42 @@ class SessionStore(context: Context) {
     var createCid: String?
         get() = prefs.getString(Key.CREATE_CID, null)?.takeIf { it.isNotBlank() }
         set(value) = edit(Key.CREATE_CID, value)
+
+    /**
+     * Characters this device still holds a bearer for (iOS `im.roster`), on-screen
+     * name first. Null when the key was never written (a pre-roster install).
+     */
+    var rosterNames: List<String>?
+        get() {
+            val raw = prefs.getString(Key.ROSTER, null) ?: return null
+            val array = runCatching { Json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return emptyList()
+            return array.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        }
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(Key.ROSTER).apply()
+            } else {
+                prefs.edit().putString(Key.ROSTER, JsonArray(value.map { JsonPrimitive(it) }).toString()).apply()
+            }
+        }
+
+    /** Canonical spellings learned from the game, keyed by lowercased name (iOS `im.displayNames`). */
+    var displayNames: Map<String, String>
+        get() {
+            val raw = prefs.getString(Key.DISPLAY_NAMES, null) ?: return emptyMap()
+            val obj = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptyMap()
+            return obj.mapNotNull { (key, value) ->
+                runCatching { value.jsonPrimitive.contentOrNull }.getOrNull()?.let { key to it }
+            }.toMap()
+        }
+        set(value) {
+            if (value.isEmpty()) {
+                prefs.edit().remove(Key.DISPLAY_NAMES).apply()
+            } else {
+                val obj = JsonObject(value.mapValues { JsonPrimitive(it.value) })
+                prefs.edit().putString(Key.DISPLAY_NAMES, obj.toString()).apply()
+            }
+        }
 
     fun lastSeq(character: String?): Long =
         prefs.getString(scoped(Key.LAST_SEQ, character), null)?.toLongOrNull() ?: 0L
@@ -128,6 +170,8 @@ class SessionStore(context: Context) {
         const val SHOWN_DISCONNECT_MS = "im.shownDisconnectMs"
         const val CREATE_CID = "createCID"
         const val HMV = "im.hmv"
+        const val ROSTER = "im.roster"
+        const val DISPLAY_NAMES = "im.displayNames"
         const val HMV_NAME = "im.hmvName"
     }
 

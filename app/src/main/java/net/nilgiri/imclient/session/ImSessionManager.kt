@@ -21,7 +21,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import net.nilgiri.imclient.data.game.CanonicalNameReader
 import net.nilgiri.imclient.data.game.HmvPrompt
+import net.nilgiri.imclient.data.game.RoomExitListing
 import net.nilgiri.imclient.data.game.RoomExitScan
 import net.nilgiri.imclient.data.local.NetworkMonitor
 import net.nilgiri.imclient.data.local.SessionSecrets
@@ -29,6 +31,7 @@ import net.nilgiri.imclient.data.local.SessionStore
 import net.nilgiri.imclient.data.model.CreateLogSection
 import net.nilgiri.imclient.data.model.CreateStep
 import net.nilgiri.imclient.data.model.DEVICE_FULL_MESSAGE
+import net.nilgiri.imclient.data.model.DeviceCharacterList
 import net.nilgiri.imclient.data.model.DisconnectSeparator
 import net.nilgiri.imclient.data.model.JsonFields
 import net.nilgiri.imclient.data.model.LineDto
@@ -176,6 +179,40 @@ class ImSessionManager(
 
     /** Long-exit lines seen so far. A block can span server lines. */
     private var exitScan = RoomExitScan()
+
+    // ---- Roster (iOS `held`) ----
+
+    /**
+     * One logged-in character that is not necessarily on screen. The live
+     * fields of this manager mirror whoever is on screen; switching copies
+     * them in and out. Seqs, vitals, and the header seq gate belong to that
+     * character's own session.
+     */
+    private data class HeldCharacter(
+        val name: String,
+        val password: String,
+        val token: String,
+        val sessionId: String,
+        val lines: List<LineDto>,
+        val lastSeq: Long,
+        val vitals: HmvPrompt.Vitals?,
+        val headerSeq: Long,
+        val atMenu: Boolean,
+        val parked: Boolean,
+        val roomExits: RoomExitListing?,
+        val exitScan: RoomExitScan,
+        val commandHistory: List<String>,
+        val didApplyEntryBacklog: Boolean,
+        val menuExit: Boolean,
+        val liveDeathEpoch: Int,
+        val menuDeathEpoch: Int,
+    )
+
+    /** Keyed by lowercased name. */
+    private val held = HashMap<String, HeldCharacter>()
+
+    /** Reads `You login|reconnect <Name> into the game.` for the name bar spelling. */
+    private val canonicalReader = CanonicalNameReader { learnDisplayName(it) }
     private var pollJob: Job? = null
     private var streamJob: Job? = null
 
@@ -228,27 +265,33 @@ class ImSessionManager(
 
     init {
         val storedName = store.name
-        val storedCharacter = store.activeCharacter ?: store.character
-        val activeName = storedCharacter ?: storedName
-        var initialPassword = ""
-        if (activeName.isNotEmpty()) {
-            secrets.password(activeName)?.let {
-                initialPassword = it
-                passwordOwner = activeName
+        val storedCharacter = store.character.orEmpty()
+        // A pre-roster install held one character. Adopt it as the roster.
+        val migrationName = storedCharacter.ifEmpty { storedName }
+        if (store.rosterNames == null && migrationName.isNotEmpty() &&
+            secrets.token(migrationName) != null && secrets.sessionId(migrationName) != null
+        ) {
+            store.rosterNames = listOf(migrationName)
+            store.activeCharacter = migrationName
+        }
+        loadRoster()
+        val activeName = resolvedActiveName(fallback = storedCharacter.ifEmpty { storedName })
+        when {
+            activeName.isNotEmpty() -> ui { copy(name = activeName, savedName = activeName, character = activeName) }
+            storedName.isNotEmpty() -> ui { copy(name = storedName, savedName = storedName) }
+        }
+        val owner = character ?: storedName.ifEmpty { null }
+        if (owner != null) {
+            secrets.password(owner)?.let {
+                password = it
+                passwordOwner = owner
             }
         }
-        ui {
-            copy(
-                name = activeName,
-                savedName = activeName,
-                character = storedCharacter,
-                password = initialPassword,
-            )
-        }
-        if (storedCharacter != null) {
-            token = secrets.token(storedCharacter)
-            sessionId = secrets.sessionId(storedCharacter)
-            lastSeq = store.lastSeq(storedCharacter)
+        val who = character
+        if (!who.isNullOrEmpty()) {
+            token = secrets.token(who)
+            sessionId = secrets.sessionId(who)
+            lastSeq = store.lastSeq(who)
             restoreVitals()
         }
         if (token == null || sessionId == null) {
@@ -463,7 +506,7 @@ class ImSessionManager(
         ui { copy(characterMissing = false) }
         if (name.isEmpty()) return
         if (password.isEmpty()) {
-            token = null
+            if (!current.addingCharacter) token = null
             status = "Enter the password to reattach the parked character."
             return
         }
@@ -512,6 +555,8 @@ class ImSessionManager(
             val message = ServerErrors.errorField(api.json, result.body) ?: "Login failed (401)"
             status = message
             ui { copy(characterMissing = ServerErrors.indicatesMissingCharacter(message)) }
+            // Another character's login failed. The one on screen stays connected.
+            if (current.addingCharacter) return
             atMenu = false
             ui { copy(menuBusy = false) }
             stopLive()
@@ -524,9 +569,10 @@ class ImSessionManager(
             ui {
                 copy(
                     characterMissing = ServerErrors.indicatesMissingCharacter(message) || result.status == 404,
-                    menuBusy = false,
                 )
             }
+            if (current.addingCharacter) return
+            ui { copy(menuBusy = false) }
             atMenu = false
             token = null
             return
@@ -540,9 +586,17 @@ class ImSessionManager(
         val previous = character
         val switching = previous != null && !previous.equals(login.character, ignoreCase = true)
         if (switching) {
+            snapshotActive()
             stopLive()
-            lines = emptyList()
-            lastSeq = 0
+        }
+        noteDeviceCounts(login.deviceBound, login.deviceCount, login.deviceLimit)
+        ui {
+            copy(
+                addingCharacter = false,
+                choosingCharacter = false,
+                characterPickerPresented = false,
+                characterPickerLocked = false,
+            )
         }
         adoptCharacter(login.character)
         token = login.token
@@ -576,6 +630,7 @@ class ImSessionManager(
         // Before the next suspension, so a replayed DEAD is gone before the bar paints.
         endReentry()
         persistAccount()
+        if (switching) resetServerBadge()
         settleAfterResume(arrivalAnnouncement(login.character, login.resumed))
     }
 
@@ -751,10 +806,11 @@ class ImSessionManager(
     private suspend fun autoPasswordLogin() {
         if (didAutoLogin) {
             token = null
-            showLoginAfterSessionLoss("Could not reattach the parked session.")
+            showRemainingOrLogin("Could not reattach the parked session.")
             return
         }
         passwordLogin()
+        if (token == null && current.rosterNames.isNotEmpty()) showRemainingOrLogin(status)
     }
 
     /** Keeps the last park request aligned with the latest foreground or background. */
@@ -837,7 +893,7 @@ class ImSessionManager(
             passwordLogin()
             if (token != null) return
         }
-        showLoginAfterSessionLoss("MUD session closed (idle, unlink, or logout).")
+        showRemainingOrLogin("MUD session closed (idle, unlink, or logout).")
     }
 
     /** Playing sessions still reattach. A close while the menu is up stays on login. */
@@ -856,12 +912,16 @@ class ImSessionManager(
             return true
         }
         forgetActiveToken()
-        if (thenLogin) autoPasswordLogin()
+        if (thenLogin) {
+            autoPasswordLogin()
+        } else if (current.rosterNames.isNotEmpty()) {
+            showRemainingOrLogin("That character's session ended.")
+        }
         return false
     }
 
     /** Menu quit, or park while the menu is up (`{"closed":true}`). */
-    private fun finishMenuUnlink() {
+    private suspend fun finishMenuUnlink() {
         menuExit = false
         retireActiveCharacter("Unlinked. The MUD session is closed.")
     }
@@ -888,24 +948,37 @@ class ImSessionManager(
         status = "Parked. Resume keeps this character where they are."
     }
 
-    /** Drops the bearer for the character on screen. The password stays. */
+    /** Drops the on-screen bearer and its roster entry. The password stays. */
     private fun forgetActiveToken() {
+        val retiring = character
         stopLive()
+        if (!retiring.isNullOrEmpty()) {
+            secrets.setToken(retiring, null)
+            secrets.setSessionId(retiring, null)
+            dropFromRoster(retiring)
+        }
         clearSessionSecrets()
         token = null
         sessionId = null
         ui { copy(savedTokenAvailable = false) }
     }
 
-    /** The on-screen character's MUD session is closed. Back to the login form. */
-    private fun retireActiveCharacter(statusMessage: String) {
+    /**
+     * The on-screen character's MUD session is closed. Anyone else stays
+     * logged in: one remaining character comes straight on screen, several
+     * open the locked picker, none returns to login.
+     */
+    private suspend fun retireActiveCharacter(statusMessage: String) {
         val retiring = character
         val retiringPassword = resolvedPassword(retiring ?: name)
+        ui { copy(reportedDeviceCount = null) }
         stopLive()
-        if (!retiring.isNullOrEmpty() && retiringPassword.isNotEmpty()) {
-            secrets.setPassword(retiring, retiringPassword)
+        if (!retiring.isNullOrEmpty()) {
+            if (retiringPassword.isNotEmpty()) secrets.setPassword(retiring, retiringPassword)
+            secrets.setToken(retiring, null)
+            secrets.setSessionId(retiring, null)
+            dropFromRoster(retiring)
         }
-        clearSessionSecrets()
         lines = emptyList()
         forgetRoomExits()
         lastSeq = 0
@@ -913,30 +986,72 @@ class ImSessionManager(
         pendingVitals = null
         vitals = null
         headerSeq = 0
-        token = null
-        sessionId = null
         ui {
             copy(
                 atMenu = false,
                 menuBusy = false,
                 parked = false,
-                savedTokenAvailable = false,
                 commandHistory = emptyList(),
+                progressPulse = null,
             )
         }
-        showLoginAfterSessionLoss(statusMessage)
+        val remaining = current.rosterNames
+        token = null
+        sessionId = null
+        ui { copy(savedTokenAvailable = remaining.isNotEmpty()) }
+        if (remaining.isEmpty()) {
+            if (!retiring.isNullOrEmpty()) name = retiring
+            character = null
+            ui {
+                copy(
+                    choosingCharacter = false,
+                    characterPickerPresented = false,
+                    characterPickerLocked = false,
+                    addingCharacter = false,
+                )
+            }
+            store.character = null
+            store.activeCharacter = null
+            status = statusMessage
+            return
+        }
+        ui { copy(choosingCharacter = true) }
+        if (remaining.size == 1) {
+            switchToCharacterInternal(remaining[0])
+            return
+        }
+        character = null
+        ui { copy(characterPickerLocked = true, characterPickerPresented = true) }
+        status = "Choose a character."
+        refreshDeviceCharacters()
     }
 
-    /** Multi-character picker is a later milestone: with one character, go to login. */
-    private fun showLoginAfterSessionLoss(statusMessage: String) {
-        val who = character
-        if (!who.isNullOrEmpty()) name = who
+    /** After a session loss: another held character, the locked picker, or login. */
+    private suspend fun showRemainingOrLogin(statusMessage: String) {
+        val remaining = current.rosterNames
+        if (remaining.isEmpty()) {
+            val who = character
+            if (!who.isNullOrEmpty()) name = who
+            character = null
+            token = null
+            sessionId = null
+            ui { copy(choosingCharacter = false, characterPickerPresented = false, characterPickerLocked = false) }
+            store.character = null
+            store.activeCharacter = null
+            status = statusMessage
+            return
+        }
+        ui { copy(choosingCharacter = true) }
+        if (remaining.size == 1) {
+            switchToCharacterInternal(remaining[0])
+            return
+        }
         character = null
         token = null
         sessionId = null
-        store.character = null
-        store.activeCharacter = null
-        status = statusMessage
+        ui { copy(characterPickerLocked = true, characterPickerPresented = true) }
+        status = "Choose a character."
+        refreshDeviceCharacters()
     }
 
     // =====================================================================
@@ -997,7 +1112,11 @@ class ImSessionManager(
                 password = newPassword
                 passwordOwner = null
                 val owner = character ?: name
-                if (owner.isNotEmpty()) secrets.setPassword(owner, newPassword)
+                if (owner.isNotEmpty()) {
+                    secrets.setPassword(owner, newPassword)
+                    val key = characterKey(owner)
+                    held[key]?.let { held[key] = it.copy(password = newPassword) }
+                }
                 status = "Password changed."
                 return null
             }
@@ -1236,6 +1355,7 @@ class ImSessionManager(
         val previous = character
         val switching = previous != null && !previous.equals(nextCharacter, ignoreCase = true)
         if (switching) {
+            snapshotActive()
             stopLive()
             lastSeq = 0
             lines = emptyList()
@@ -1258,6 +1378,15 @@ class ImSessionManager(
             passwordOwner = null
         }
         didAutoLogin = true
+        noteDeviceCounts(login.deviceBound, login.deviceCount, login.deviceLimit)
+        ui {
+            copy(
+                addingCharacter = false,
+                choosingCharacter = false,
+                characterPickerPresented = false,
+                characterPickerLocked = false,
+            )
+        }
         adoptCharacter(nextCharacter)
         token = login.token
         sessionId = login.sessionId
@@ -1269,6 +1398,7 @@ class ImSessionManager(
         replaceTranscript(login.lines.orEmpty(), serverDisconnectedAt = null, trustCursor = false)
         endReentry()
         persistAccount()
+        if (switching) resetServerBadge()
         settleAfterResume(arrivalAnnouncement(nextCharacter, login.resumed))
     }
 
@@ -1406,6 +1536,341 @@ class ImSessionManager(
     }
 
     // =====================================================================
+    // Multi-character roster (port of the IMSession roster section)
+    // =====================================================================
+
+    /** Opens the name-bar list and refreshes the device count when a bearer is available. */
+    fun openCharacterPicker() {
+        ui {
+            copy(
+                characterPickerLocked = choosingCharacter && !signedIn,
+                characterPickerPresented = true,
+            )
+        }
+        scope.launch { refreshDeviceCharacters() }
+    }
+
+    /** Done on the picker. A locked picker (Unlink left several characters) stays up. */
+    fun dismissCharacterPicker() {
+        if (current.characterPickerLocked) return
+        ui { copy(characterPickerPresented = false) }
+    }
+
+    /** Puts [name] on screen, catches its transcript up with `GET /since`, and claims pushes. */
+    fun switchToCharacter(name: String) {
+        scope.launch { switchToCharacterInternal(name) }
+    }
+
+    /** Login cover for another character. The character on screen stays connected. */
+    fun beginAddingCharacter() {
+        snapshotActive()
+        passwordOwner = null
+        ui {
+            copy(
+                addingCharacter = true,
+                characterPickerPresented = false,
+                name = "",
+                password = "",
+                characterMissing = false,
+                status = "Log in another character.",
+            )
+        }
+    }
+
+    /** Leaves the login cover and restores the on-screen character's name and password. */
+    fun cancelAddingCharacter() {
+        if (current.creating) cancelCharacterCreation()
+        ui { copy(addingCharacter = false, characterMissing = false) }
+        val who = character
+        if (!who.isNullOrEmpty()) {
+            name = who
+            password = resolvedPassword(who)
+            passwordOwner = who
+        }
+        if (current.choosingCharacter) {
+            ui { copy(characterPickerLocked = true, characterPickerPresented = true) }
+        }
+    }
+
+    private suspend fun switchToCharacterInternal(target: String) {
+        val key = characterKey(target)
+        val onScreen = character
+        if (token != null && onScreen != null && onScreen.equals(target, ignoreCase = true)) {
+            ui { copy(characterPickerPresented = false, characterPickerLocked = false, choosingCharacter = false) }
+            claimActive()
+            return
+        }
+        if (token != null) {
+            snapshotActive()
+            stopLive()
+        }
+        val slot = held[key] ?: return
+        ui {
+            copy(
+                choosingCharacter = false,
+                characterPickerLocked = false,
+                characterPickerPresented = false,
+                addingCharacter = false,
+            )
+        }
+        install(slot)
+        beginReentry()
+        val outcome = fetchSince(adoptDeath = false)
+        when (outcome) {
+            ResumeOutcome.Superseded -> {
+                // Another switch or a background stop owns the screen now.
+                cancelReentry()
+                return
+            }
+            ResumeOutcome.Ready, ResumeOutcome.Detached, ResumeOutcome.Closed -> endReentry()
+            else -> cancelReentry()
+        }
+        when (outcome) {
+            ResumeOutcome.Superseded -> return
+            ResumeOutcome.Closed -> {
+                retireActiveCharacter("MUD session closed (idle, unlink, or logout).")
+                return
+            }
+            ResumeOutcome.Rejected -> {
+                forgetActiveToken()
+                showRemainingOrLogin("That character's session ended.")
+                return
+            }
+            ResumeOutcome.Detached -> {
+                passwordLogin()
+                if (token == null) {
+                    forgetActiveToken()
+                    showRemainingOrLogin("Could not reattach the parked session.")
+                    return
+                }
+                if (pollJob == null) startLive()
+                return
+            }
+            is ResumeOutcome.Outage -> reportOutage(outcome.kind)
+            ResumeOutcome.Ready, ResumeOutcome.Offline -> Unit
+        }
+        if (token == null) return
+        persistAccount()
+        claimActive()
+        val foreground = inForeground
+        setParked(!foreground)
+        if (token == null) return
+        if (foreground && !desiredParked) startLive()
+        val who = character
+        if (who != null) status = if (atMenu) "At the menu as $who." else "Playing as $who"
+    }
+
+    private fun loadRoster() {
+        val names = ArrayList<String>()
+        for (entry in store.rosterNames.orEmpty()) {
+            val trimmed = entry.trim()
+            if (trimmed.isEmpty()) continue
+            if (names.any { it.equals(trimmed, ignoreCase = true) }) continue
+            val savedToken = secrets.token(trimmed) ?: continue
+            val savedSession = secrets.sessionId(trimmed) ?: continue
+            names.add(trimmed)
+            held[characterKey(trimmed)] = HeldCharacter(
+                name = trimmed,
+                password = secrets.password(trimmed).orEmpty(),
+                token = savedToken,
+                sessionId = savedSession,
+                lines = emptyList(),
+                lastSeq = store.lastSeq(trimmed),
+                vitals = savedVitals(trimmed),
+                headerSeq = 0,
+                atMenu = false,
+                parked = true,
+                roomExits = null,
+                exitScan = RoomExitScan(),
+                commandHistory = emptyList(),
+                didApplyEntryBacklog = false,
+                menuExit = false,
+                liveDeathEpoch = 0,
+                menuDeathEpoch = 0,
+            )
+        }
+        ui { copy(rosterNames = names, displayNames = loadDisplayNames()) }
+    }
+
+    private fun resolvedActiveName(fallback: String): String {
+        val roster = current.rosterNames
+        val saved = store.activeCharacter.orEmpty()
+        if (saved.isNotEmpty()) roster.firstOrNull { it.equals(saved, ignoreCase = true) }?.let { return it }
+        if (fallback.isNotEmpty()) roster.firstOrNull { it.equals(fallback, ignoreCase = true) }?.let { return it }
+        return roster.firstOrNull().orEmpty()
+    }
+
+    /** Adds or re-spells [name] in the roster: on-screen first, then alphabetical. */
+    private fun rememberCharacter(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val roster = current.rosterNames.toMutableList()
+        val index = roster.indexOfFirst { it.equals(trimmed, ignoreCase = true) }
+        if (index >= 0) roster[index] = trimmed else roster.add(trimmed)
+        val onScreen = character
+        val sorted = roster.sortedWith(
+            compareBy<String> { onScreen?.equals(it, ignoreCase = true) != true }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it },
+        )
+        ui { copy(rosterNames = sorted) }
+        store.rosterNames = sorted
+        if (!onScreen.isNullOrEmpty()) store.activeCharacter = onScreen
+    }
+
+    private fun dropFromRoster(name: String) {
+        held.remove(characterKey(name))
+        val remaining = current.rosterNames.filterNot { it.equals(name, ignoreCase = true) }
+        ui { copy(rosterNames = remaining) }
+        store.rosterNames = remaining
+    }
+
+    /** Copies the on-screen character into the roster without closing their MUD session. */
+    private fun snapshotActive() {
+        val bearer = token?.takeIf { it.isNotEmpty() } ?: return
+        val sid = sessionId?.takeIf { it.isNotEmpty() } ?: return
+        val who = character?.takeIf { it.isNotEmpty() } ?: return
+        persistCursor()
+        val savedPassword = resolvedPassword(who)
+        if (savedPassword.isNotEmpty()) secrets.setPassword(who, savedPassword)
+        secrets.setToken(who, bearer)
+        secrets.setSessionId(who, sid)
+        val now = current
+        held[characterKey(who)] = HeldCharacter(
+            name = who,
+            password = savedPassword,
+            token = bearer,
+            sessionId = sid,
+            lines = now.lines,
+            lastSeq = lastSeq,
+            vitals = now.vitals,
+            headerSeq = headerSeq,
+            atMenu = now.atMenu,
+            parked = now.parked,
+            roomExits = now.roomExits,
+            exitScan = exitScan.copy(),
+            commandHistory = now.commandHistory,
+            didApplyEntryBacklog = didApplyEntryBacklog,
+            menuExit = menuExit,
+            liveDeathEpoch = liveDeathEpoch,
+            menuDeathEpoch = menuDeathEpoch,
+        )
+        rememberCharacter(who)
+    }
+
+    /** Puts a held character's session, transcript, and header on screen. */
+    private fun install(slot: HeldCharacter) {
+        canonicalReader.reset(characterKey(slot.name))
+        val slotPassword = slot.password.ifEmpty { resolvedPassword(slot.name) }
+        passwordOwner = slot.name
+        token = slot.token
+        sessionId = slot.sessionId
+        lastSeq = slot.lastSeq
+        // Null vitals means this character has no prompt yet. Do not keep the
+        // seq gate from a previous visit, or their next prompt is ignored (iOS PR #182).
+        val slotVitals: HmvPrompt.Vitals?
+        if (slot.vitals != null) {
+            slotVitals = slot.vitals
+            headerSeq = slot.headerSeq
+        } else {
+            slotVitals = savedVitals(slot.name)
+            headerSeq = 0
+        }
+        exitScan = slot.exitScan.copy()
+        didApplyEntryBacklog = slot.didApplyEntryBacklog
+        menuExit = false
+        liveDeathEpoch = slot.liveDeathEpoch
+        menuDeathEpoch = slot.menuDeathEpoch
+        pendingVitals = null
+        liveDeathInBatch = false
+        liveProgress.clear()
+        ui {
+            copy(
+                name = slot.name,
+                savedName = slot.name,
+                password = slotPassword,
+                character = slot.name,
+                lines = slot.lines,
+                vitals = slotVitals,
+                atMenu = slot.atMenu,
+                parked = slot.parked,
+                roomExits = slot.roomExits,
+                commandHistory = slot.commandHistory,
+                menuBusy = false,
+                progressPulse = null,
+                savedTokenAvailable = true,
+            )
+        }
+        store.character = slot.name
+        store.name = slot.name
+        store.activeCharacter = slot.name
+        rememberCharacter(slot.name)
+    }
+
+    /** `GET /characters` with the on-screen bearer, or any held one. */
+    private suspend fun refreshDeviceCharacters() {
+        val bearer: String
+        val id: String
+        val ownToken = token
+        val ownSession = sessionId
+        if (ownToken != null && ownSession != null) {
+            bearer = ownToken
+            id = ownSession
+        } else {
+            val slot = held.values.firstOrNull { it.token.isNotEmpty() && it.sessionId.isNotEmpty() } ?: return
+            bearer = slot.token
+            id = slot.sessionId
+        }
+        val result = try {
+            api.characters(id, bearer)
+        } catch (_: IOException) {
+            return
+        }
+        if (result.status != 200) return
+        val list = DeviceCharacterList.parse(api.json, result.body) ?: return
+        ui {
+            copy(
+                reportedDeviceCount = list.count,
+                reportedDeviceLimit = if (list.limit > 0) list.limit else reportedDeviceLimit,
+            )
+        }
+    }
+
+    private fun noteDeviceCounts(bound: Boolean?, count: Int?, limit: Int?) {
+        ui {
+            copy(
+                reportedDeviceLimit = if (limit != null && limit > 0) limit else reportedDeviceLimit,
+                reportedDeviceCount = if (bound == true && count != null) count else reportedDeviceCount,
+            )
+        }
+    }
+
+    /** Takes the game's spelling when it is this session's character, ignoring case. */
+    private fun learnDisplayName(captured: String) {
+        val owner = character?.takeIf { it.isNotEmpty() } ?: return
+        if (!owner.equals(captured, ignoreCase = true)) return
+        val key = characterKey(owner)
+        if (current.displayNames[key] == captured) return
+        val next = current.displayNames + (key to captured)
+        ui { copy(displayNames = next) }
+        store.displayNames = next
+    }
+
+    private fun loadDisplayNames(): Map<String, String> =
+        store.displayNames.mapNotNull { (key, value) ->
+            val slug = characterKey(key)
+            val trimmed = value.trim()
+            if (slug.isEmpty() || trimmed.isEmpty() || !slug.equals(trimmed, ignoreCase = true)) {
+                null
+            } else {
+                slug to trimmed
+            }
+        }.toMap()
+
+    private fun canonicalOwner(): String = character?.let { characterKey(it) }.orEmpty()
+
+    private fun characterKey(name: String): String = name.trim().lowercase()
+
+    // =====================================================================
     // Foreground / background
     // =====================================================================
 
@@ -1531,9 +1996,12 @@ class ImSessionManager(
         // Another character's saved cursor is not a gap in this transcript.
         val seenSeq = if (trustCursor) lastSeq else 0L
         exitScan.reset()
+        // A replaced buffer is not the tail of a live partial line.
+        canonicalReader.reset(canonicalOwner())
         val shown = ArrayList<LineDto>(incoming.size)
         var maxSeq = 0L
         for (line in incoming) {
+            canonicalReader.note(line.text, canonicalOwner())
             if (line.seq > maxSeq) maxSeq = line.seq
             val shownLine = presentable(line, live = false, adoptDeath = false) ?: continue
             exitScan.consume(shownLine.text)
@@ -1559,7 +2027,11 @@ class ImSessionManager(
             // or a later poll can repeat the death lines. Header changes still
             // run; the scroll does not gain a second copy.
             val fresh = line.seq > lastSeq
-            if (fresh) lastSeq = line.seq
+            if (fresh) {
+                // A repeated seq is not the next chunk of a split line.
+                canonicalReader.note(line.text, canonicalOwner())
+                lastSeq = line.seq
+            }
             val shownLine = presentable(line, live = fresh, adoptDeath = fresh && adoptDeath) ?: continue
             if (fresh) {
                 exitScan.consume(shownLine.text)
@@ -1729,8 +2201,13 @@ class ImSessionManager(
         commitProgress()
     }
 
-    /** Hook for the roster copy of this character's header. */
-    private fun onVitalsCommitted(owner: String, found: HmvPrompt.Vitals) = Unit
+    /** The bar is shared; the roster keeps this character's own copy (iOS PR #182). */
+    private fun onVitalsCommitted(owner: String, found: HmvPrompt.Vitals) {
+        if (owner.isEmpty()) return
+        val key = characterKey(owner)
+        val slot = held[key] ?: return
+        held[key] = slot.copy(vitals = found, headerSeq = headerSeq)
+    }
 
     private fun restoreVitals() {
         val owner = character ?: name
@@ -1796,6 +2273,7 @@ class ImSessionManager(
      */
     private fun adoptCharacter(next: String?) {
         val previous = character
+        canonicalReader.reset(next?.let { characterKey(it) }.orEmpty())
         character = next
         if (next.isNullOrEmpty()) return
         if (previous != null && !previous.equals(next, ignoreCase = true)) {
@@ -1817,8 +2295,9 @@ class ImSessionManager(
         vitals = heldVitals(owner) ?: savedVitals(owner)
     }
 
-    /** Living vitals held in memory for [owner]; the roster fills this in. */
-    private fun heldVitals(owner: String): HmvPrompt.Vitals? = null
+    /** Living vitals held in memory for [owner]. */
+    private fun heldVitals(owner: String): HmvPrompt.Vitals? =
+        held[characterKey(owner)]?.vitals?.takeIf { !it.isDead }
 
     private fun trimmed(source: List<LineDto>): List<LineDto> {
         if (source.size <= MAX_LINES) return source
@@ -1992,10 +2471,11 @@ class ImSessionManager(
         }
         character?.takeIf { it.isNotEmpty() }?.let {
             store.character = it
-            store.activeCharacter = it
+            rememberCharacter(it)
         }
         persistCursor()
         ui { copy(savedTokenAvailable = token != null && sessionId != null) }
+        snapshotActive()
     }
 
     private fun persistCursor() {
@@ -2011,12 +2491,14 @@ class ImSessionManager(
         ui { copy(savedTokenAvailable = false) }
     }
 
+    /** The form password for the on-screen character, else the roster copy, else the secret store. */
     private fun resolvedPassword(owner: String): String {
         if (owner.isEmpty()) return password
-        if (password.isNotEmpty() && (owner.equals(name, ignoreCase = true) || owner.equals(character, ignoreCase = true))) {
-            return password
-        }
-        return secrets.password(owner).orEmpty()
+        val stored = held[characterKey(owner)]?.password.orEmpty()
+        val saved = secrets.password(owner).orEmpty()
+        if (current.addingCharacter) return stored.ifEmpty { saved }
+        if (character?.equals(owner, ignoreCase = true) == true && password.isNotEmpty()) return password
+        return stored.ifEmpty { saved }
     }
 
     // =====================================================================

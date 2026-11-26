@@ -1,5 +1,6 @@
 package net.nilgiri.imclient.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,8 @@ fun LoginScreen(
     modifier: Modifier = Modifier,
 ) {
     val canEnter = !state.busy && state.name.isNotEmpty()
+    // Logging in another character: Back and Cancel return to the play screen.
+    BackHandler(enabled = state.addingCharacter) { session.cancelAddingCharacter() }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -64,6 +67,12 @@ fun LoginScreen(
             verticalArrangement = Arrangement.Top,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            if (state.addingCharacter) {
+                TextButton(
+                    onClick = { session.cancelAddingCharacter() },
+                    modifier = Modifier.align(Alignment.Start),
+                ) { Text("Cancel") }
+            }
             Text(
                 "Nilgiri the Forgotten World",
                 style = MaterialTheme.typography.titleLarge,

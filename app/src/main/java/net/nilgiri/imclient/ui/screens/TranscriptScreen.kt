@@ -1,6 +1,7 @@
 package net.nilgiri.imclient.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -122,6 +123,9 @@ fun TranscriptScreen(
                 progressPulse = state.progressPulse,
             )
         }
+        if (state.characterPickerPresented) {
+            CharacterPickerSheet(state, session)
+        }
         if (state.atMenu) {
             GameMenuPanel(state, session)
         } else {
@@ -146,7 +150,7 @@ private fun TranscriptTopBar(state: SessionUiState, session: ImSessionManager) {
                 .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         ) {
             Column(Modifier.weight(1f)) {
-                SessionHeader(state)
+                SessionHeader(state, onOpenPicker = session::openCharacterPicker)
                 Text(
                     text = state.status,
                     style = MaterialTheme.typography.bodySmall,
@@ -186,17 +190,20 @@ private fun TranscriptTopBar(state: SessionUiState, session: ImSessionManager) {
  * Port of iOS `sessionHeader`.
  */
 @Composable
-private fun SessionHeader(state: SessionUiState) {
+private fun SessionHeader(state: SessionUiState, onOpenPicker: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // The name opens the character list; the counts are not part of that button.
         Text(
-            text = state.character ?: state.name.ifEmpty { "IM" },
+            text = state.displayedCharacter ?: if (state.choosingCharacter) "Choose" else "IM",
             style = MaterialTheme.typography.titleMedium,
             fontFamily = TerminalFont,
             fontWeight = FontWeight.SemiBold,
             color = Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clickable(onClickLabel = "Show logged-in characters", onClick = onOpenPicker),
         )
         state.vitals?.let { vitals ->
             Text(

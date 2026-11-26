@@ -4,6 +4,7 @@ import net.nilgiri.imclient.data.game.HmvPrompt
 import net.nilgiri.imclient.data.game.RoomExitListing
 import net.nilgiri.imclient.data.model.CreateLogSection
 import net.nilgiri.imclient.data.model.CreateStep
+import net.nilgiri.imclient.data.model.DEVICE_CHARACTER_LIMIT
 import net.nilgiri.imclient.data.model.LineDto
 import net.nilgiri.imclient.data.model.OutageKind
 
@@ -62,6 +63,22 @@ data class SessionUiState(
     val progressPulse: ProgressPulse? = null,
     /** Latest long-exit listing. Null until one has been read. */
     val roomExits: RoomExitListing? = null,
+    // ---- Multi-character (iOS roster) ----
+
+    /** Characters this device still has a bearer for. The on-screen name is first. */
+    val rosterNames: List<String> = emptyList(),
+    /** Canonical spellings learned from `You login|reconnect <Name> into the game.`, keyed lowercased. */
+    val displayNames: Map<String, String> = emptyMap(),
+    val characterPickerPresented: Boolean = false,
+    /** Locked after Unlink when more than one character remains: a choice is required. */
+    val characterPickerLocked: Boolean = false,
+    /** Login cover for another character. The character on screen stays connected. */
+    val addingCharacter: Boolean = false,
+    /** Unlink closed the on-screen character and more than one is still logged in. */
+    val choosingCharacter: Boolean = false,
+    /** From `GET /characters` or a login body, once known. */
+    val reportedDeviceCount: Int? = null,
+    val reportedDeviceLimit: Int = DEVICE_CHARACTER_LIMIT,
     /** Commands sent from the input bar this session, oldest first. */
     val commandHistory: List<String> = emptyList(),
 
@@ -82,17 +99,45 @@ data class SessionUiState(
     val createLog: List<CreateLogSection> = emptyList(),
     val createBusy: Boolean = false,
 ) {
+    /**
+     * iOS `RootView`, plus its add-character cover: a login (or creation) for
+     * another character covers the play screen while the current one stays connected.
+     */
     val screen: Screen
         get() = when {
-            signedIn -> Screen.Transcript
+            addingCharacter -> if (creating) Screen.Create else Screen.Login
+            signedIn || choosingCharacter -> Screen.Transcript
             creating -> Screen.Create
             else -> Screen.Login
         }
 
+    /** The picker offers another login only below six characters and below the server count. */
+    val canAddCharacter: Boolean
+        get() {
+            if (rosterNames.size >= DEVICE_CHARACTER_LIMIT) return false
+            val count = reportedDeviceCount
+            return count == null || count < reportedDeviceLimit
+        }
+
+    fun isCurrentCharacter(other: String): Boolean = character?.equals(other, ignoreCase = true) == true
+
+    /** Name bar and picker spelling: a canonical name learned from the game wins. */
+    fun displayedName(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return raw
+        val known = displayNames[trimmed.lowercase()]
+        return if (known != null && known.equals(trimmed, ignoreCase = true)) known else trimmed
+    }
+
+    /** Name bar text for the character on screen. */
+    val displayedCharacter: String?
+        get() = character?.takeIf { it.isNotEmpty() }?.let { displayedName(it) }
+
     /** True when Enter should try the saved bearer token before posting a login. */
     val offersResume: Boolean
         get() {
-            if (!savedTokenAvailable || savedName.isEmpty()) return false
+            if (addingCharacter) return false
+            if (!(savedTokenAvailable || signedIn) || savedName.isEmpty()) return false
             if (name.equals(savedName, ignoreCase = true)) return true
             return character?.equals(name, ignoreCase = true) == true
         }
