@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -48,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,7 +67,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -83,6 +88,8 @@ import net.nilgiri.imclient.data.local.PlaySettings
 import net.nilgiri.imclient.data.local.PlaySwitch
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.SessionUiState
+import net.nilgiri.imclient.ui.actions.ActionMenuStore
+import net.nilgiri.imclient.ui.actions.ActionShortcut
 import net.nilgiri.imclient.ui.components.RevealablePasswordField
 import net.nilgiri.imclient.ui.terminal.Ansi
 import net.nilgiri.imclient.ui.terminal.TranscriptRenderer
@@ -118,6 +125,15 @@ fun TranscriptScreen(
     modifier: Modifier = Modifier,
 ) {
     val keyboardDrawer = rememberEdgeDrawerState()
+    val actionDrawer = rememberEdgeDrawerState()
+    val context = LocalContext.current
+    val menu = remember { ActionMenuStore(context) }
+    LaunchedEffect(state.character) { menu.reload(state.character) }
+    val density = LocalDensity.current
+    // The log's place on screen: the right-edge strip only runs beside it.
+    var rootTop by remember { mutableFloatStateOf(0f) }
+    var logTop by remember { mutableFloatStateOf(0f) }
+    var logHeight by remember { mutableFloatStateOf(0f) }
     val commandFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -128,7 +144,8 @@ fun TranscriptScreen(
     // the welcome menu holds the command field's keyboard back. Otherwise the
     // switch for this orientation decides: on drops the keyboard, off brings
     // it up again (after a rotation, a moved switch, or a closed card).
-    val keyboardPaused = keyboardDrawer.isOpen || state.characterPickerPresented || state.atMenu
+    val keyboardPaused = keyboardDrawer.isOpen || actionDrawer.isOpen ||
+        state.characterPickerPresented || state.atMenu
     LaunchedEffect(keyboardPaused, hidesKeyboard, portrait) {
         when {
             keyboardPaused -> focusManager.clearFocus()
@@ -149,7 +166,18 @@ fun TranscriptScreen(
         }
     }
 
-    Box(modifier.fillMaxSize().background(NilgiriBlack)) {
+    // Hot buttons and actions post like a typed line (`;` splits), without
+    // touching the history or the grey last command. Not on the welcome menu.
+    val sendShortcut: (String) -> Unit = { text ->
+        if (!state.atMenu) session.submitCommand(text, recordHistory = false)
+    }
+
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(NilgiriBlack)
+            .onGloballyPositioned { rootTop = it.positionInRoot().y },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -160,13 +188,31 @@ fun TranscriptScreen(
                 state = state,
                 session = session,
                 onOpenKeyboardSettings = keyboardDrawer::open,
+                onOpenActions = actionDrawer::open,
             )
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .onGloballyPositioned {
+                        logTop = it.positionInRoot().y
+                        logHeight = it.size.height.toFloat()
+                    },
             ) {
                 Transcript(state = state, modifier = Modifier.fillMaxSize())
+                if (!state.atMenu) {
+                    // Packed to the bottom right of the log, clear of the
+                    // right-edge swipe strip, above the compass row.
+                    HotButtonStack(
+                        buttons = menu.buttons,
+                        hideLabels = settings.hideHotButtonLabels,
+                        onSend = { button -> ActionShortcut.command(button.text)?.let(sendShortcut) },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(top = 8.dp, end = 28.dp, bottom = 8.dp)
+                            .fillMaxHeight(),
+                    )
+                }
                 PlayFlashOverlay(
                     deathBannerId = state.deathBannerId,
                     progressPulse = state.progressPulse,
@@ -193,6 +239,15 @@ fun TranscriptScreen(
                 }
             }
         }
+        ActionSlotsDrawer(
+            state = actionDrawer,
+            menu = menu,
+            showActionHelp = settings.showActionHelp,
+            stripTop = with(density) { (logTop - rootTop).coerceAtLeast(0f).toDp() },
+            stripHeight = with(density) { logHeight.toDp() },
+            onOpenChange = {},
+            onSend = sendShortcut,
+        )
         KeyboardSettingsDrawer(
             state = keyboardDrawer,
             settings = settings,
@@ -212,6 +267,7 @@ private fun TranscriptTopBar(
     state: SessionUiState,
     session: ImSessionManager,
     onOpenKeyboardSettings: () -> Unit,
+    onOpenActions: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Surface(color = ChromeBar) {
@@ -245,6 +301,15 @@ private fun TranscriptTopBar(
                             onOpenKeyboardSettings()
                         },
                     )
+                    if (!state.atMenu) {
+                        DropdownMenuItem(
+                            text = { Text("Action buttons") },
+                            onClick = {
+                                menuOpen = false
+                                onOpenActions()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Park and sign out") },
                         onClick = {
