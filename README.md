@@ -6,7 +6,7 @@ This repository is the Android port of the iOS app in [`nilgirian/Nilgiri-IM-Cli
 
 The app does not talk to the game over telnet. It connects over HTTPS to the Nilgiri IM server at `https://nilgiri.net/im`, which keeps the game session alive. The IM server is part of the game's server code, which is not public.
 
-The app is Kotlin + Jetpack Compose + Material 3. **Milestone 1 (playable core) is in place:** login and parked-session resume, character creation, the ANSI transcript with the command bar and welcome menu, the live SSE stream with the since-poll fallback, and park/unpark on background/foreground. **Milestone 2 (multi-character and vitals) is in place:** up to six characters with a picker, per-character sessions and vitals, the HMV header, death and XP/level flashes, compass exit chips, and each character's grey last command. Behavior and copy follow the iOS client closely so the two apps feel the same.
+The app is Kotlin + Jetpack Compose + Material 3. **Milestone 1 (playable core) is in place:** login and parked-session resume, character creation, the ANSI transcript with the command bar and welcome menu, the live SSE stream with the since-poll fallback, and park/unpark on background/foreground. **Milestone 2 (multi-character and vitals) is in place:** up to six characters with a picker, per-character sessions and vitals, the HMV header, death and XP/level flashes, compass exit chips, and each character's grey last command. **Milestone 3 (play-screen chrome) is in place:** right-swipe action slots and hot buttons, the left-swipe keyboard settings card with Matrix Mode, the credits launch splash, and Tab M8 layout polish. **Client-side porting is complete; push notifications are paused** until the shared `imserver` `/device` change for Android tokens is coordinated. Behavior and copy follow the iOS client closely so the two apps feel the same.
 
 ## Target hardware
 
@@ -54,6 +54,17 @@ adb connect <tablet-ip>:5555
 
 The tablet is a 1280×800, 3 GB device. Prefer a single activity, avoid heavy debug tooling on-device, and treat landscape as a first-class layout (the iOS client unlocks rotation on the transcript and on iPad).
 
+How the play screen fits the Tab M8 (portrait 800×1280 and landscape 1280×800):
+
+- One activity with `windowSoftInputMode="adjustResize"`, edge-to-edge, and `configChanges` for rotation, so turning the tablet never rebuilds the session or the screen. The play column uses `safeDrawingPadding()` (system bars, cutout, and the keyboard), so the name bar, log, compass and command bar stack above the keyboard and never sit under it.
+- The side cards are siblings of that column and pad for the same insets themselves. The right card's list is shortened by the keyboard plus 12 dp while one of its fields is editing (PR #184), so the editor rests on the keys.
+- Cards are `min(300 dp, 84 % of the width)`. The right-edge strip only runs beside the log, so it never steals touches from the bars; both strips are excluded from the system back gesture.
+- Hot buttons stack bottom-right of the log, 28 dp in from the swipe strip. Six 44 dp plates shrink their gap first and then the plates (down to 24 dp), so they fit a short landscape log with the keyboard up.
+- The compass row is folded away until an upward swipe on the input bar (or *Show compass* in the ⋮ menu), as on iOS. A downward swipe folds it and drops the keyboard, which gives the log back its height in landscape.
+- The *Hide keyboard in portrait / landscape mode* switches decide whether Send and rotation drop or bring back the keyboard. Tablets default both to off, like iPad.
+
+Memory on 3 GB RAM: each held character keeps at most 4,000 transcript lines and 100 history entries; the ANSI row cache only holds rows currently in the buffer and is dropped when the character or Matrix Mode changes; the splash art is an 800 px WebP in `drawable-nodpi` (about 50 KB on disk, under 3 MB decoded, never density-scaled) and leaves memory once the cover has faded.
+
 ## Package name
 
 The iOS bundle identifier is `net.nilgiri.imclient`. This app uses the same string for `applicationId` and the Kotlin `namespace`, and as the planned secret-store service name (the iOS Keychain service is also `net.nilgiri.imclient`).
@@ -71,7 +82,11 @@ The iOS app is a single `IMSession` (`ObservableObject`) plus SwiftUI screens. T
 | `CharacterPickerSheet` | `ui/screens/CharacterPicker` | Switch characters, add one (up to six), locked choose-a-character sheet after an unlink |
 | `ActionPanel` compass, death / award flashes | `ui/screens/PlayOverlays` | N S W E U D chips from the room's exit listing; red death and yellow +XP / LEVEL! flashes |
 | `HMVPrompt`, `RoomExitScan`, `CommunicationCommand`, canonical-name reader | `data/game/*` | Prompt parse and strip, death / award / alarm lines, exit listings, speech detection, the game's spelling of the login name |
-| `KeyboardHidePreferences` (keep last command only, for now) | `data/local/CharacterPreferences` | Per-character play switches |
+| `KeyboardHidePreferences`, `MatrixMode` switches | `data/local/CharacterPreferences` (`PlaySettings`) | Per-character switches under the iOS keys (`im.hideKeyboardPortrait.<name>` and so on) |
+| `KeyboardSettingsDrawer` | `ui/screens/SideDrawers` | Left-edge card: keyboard switches, Matrix Mode, hot-button labels, keep last command, action help, info links, Unlink |
+| `ActionMenuStore`, `ActionSlotsDrawer`, `HotButtonStack` | `ui/actions/ActionMenu`, `ui/screens/ActionSlots` | Right-edge Actions / Hot Buttons card and the play-screen hot buttons |
+| `MatrixShade` | `ui/theme/Matrix` | Matrix Mode green, applied to the Material palette, the ANSI paint, and the play chrome |
+| `LaunchSplash` | `ui/screens/LaunchSplash` | White credits cover with the knight-and-dice art (PR #183) |
 | `GameMenuPanel` | `GameMenuPanel` in `TranscriptScreen` | Enter the game (`1`), Change password (`POST /password`), Quit (`0`) |
 | `Ansi.swift` | `ui/terminal/Ansi`, `AnsiText`, `TranscriptRenderer` | SGR parser, 80-column wrap, links, colour carried across rows |
 | `IMSession` | `session/ImSessionManager` + `SessionUiState` | Login, resume, re-login, park, stream, poll, transcript buffer, menu, creation |
@@ -79,7 +94,6 @@ The iOS app is a single `IMSession` (`ObservableObject`) plus SwiftUI screens. T
 | `IMSession` HTTP/SSE | `data/network/ImServer`, `ImApiClient` | Endpoints, OkHttp calls, SSE read straight off `ResponseBody.source()` |
 | `SessionSecrets` (Keychain) | `data/local/SessionSecrets` | Per-character token, session id, password; AES-256-GCM key in the Android Keystore |
 | UserDefaults | `data/local/SessionStore` | Name, active character, roster, display names, per-character last seq / vitals / disconnect marker, open creation id |
-| `KeyboardSettingsDrawer`, `ActionSlotsDrawer` | not yet | See the roadmap |
 | `PushRegistration` / APNs | not yet | FCM needs a server-side bind first |
 
 Root screen follows the iOS `RootView` rule: adding a character → login or creation over the play screen; signed in or choosing a character → transcript; creating → character creation; otherwise login.
@@ -89,14 +103,22 @@ Multi-character and vitals (Milestone 2, iOS `main` plus PR #181 and PR #182):
 - **Characters:** up to six. Each held character keeps its own session, transcript, history, seq, vitals and header sequence, so switching is instant. Unlinking one falls back to the only other character, a locked picker when there are several, or login when none are left. Counts come from login (`deviceCount` / `deviceLimit`) and `GET /characters`.
 - **Vitals (PR #182):** the `<Nh Nm Nv>` prompt is stripped from the transcript and drives the yellow HMV name bar. A header only replaces one from an equal or newer line seq (strictly newer when clearing), each character keeps its own vitals and sequence, a saved DEAD header is never shown as current, and the entry backlog after a reentry cannot adopt a stale death.
 - **Flashes and exits:** the death banner (debounced 2.5 s) and queued +N XP! / LEVEL! pulses hold 2 s then fade, as on iOS. The room's exit listing lights the compass chips: closed doors are dimmed and inert, dark exits are outlined and still send.
-- **Last command (PR #181):** each character remembers its last typed non-communication line (memory only). While that character's *Keep last command* switch is on (overflow menu for now, default off), it shows grey in the empty field and Send repeats it. Compass taps do not change it, and it never leaks to another character.
+- **Last command (PR #181):** each character remembers its last typed non-communication line (memory only). While that character's *Keep last command* switch is on (left card, default off), it shows grey in the empty field and Send repeats it. Compass taps do not change it, and it never leaks to another character.
 
 Lifecycle (`ProcessLifecycleOwner`, port of `sceneWentBackground` / `sceneBecameActive`):
 
 - **Background:** mark the disconnect point, stop the stream and poll, and `POST /park {"parked":true}` so the IM server keeps the MUD session and can push. Parking on the welcome menu unlinks (the server answers `{closed:true}`), and character creation is cancelled unless the emailed-password step is up.
 - **Foreground:** `POST /park {"parked":false}`, catch up with `GET /since/{seq}`, reopen the SSE stream (1 s → 30 s backoff on drops), and `POST /badge/reset`.
 - **Launch:** resume the stored bearer with `GET /since`, fall back to one password re-login, then claim active and unpark.
-- **Logout:** Park and sign out keeps the stored pair (Resume parked session); Unlink sends `POST /close`.
+- **Logout:** Park and sign out (⋮ menu) keeps the stored pair (Resume parked session); Unlink, at the bottom of the left card while in the game, sends `POST /close`.
+
+Play-screen chrome (Milestone 3, iOS `main` plus PR #183 and PR #184):
+
+- **Keyboard settings (left swipe from the screen edge, or ⋮ → Keyboard settings):** Hide keyboard in portrait mode, Hide keyboard in landscape mode, Matrix Mode, Hide hot button labels, Keep last command, Show action help; then Report issues, Newbie guide, About Nilgiri IM; Unlink at the bottom. Every switch is per character and a switch nobody has moved keeps its default. Autocorrect and autocapitalization are always off in the command field, as on iOS, so they are not switches.
+- **Matrix Mode:** display only. Every painted colour becomes a green of similar brightness (iOS `MatrixShade`: Rec. 709 luma as green, 18 % red, 8 % blue). Text is never changed.
+- **Action slots (right swipe beside the log, or ⋮ → Action buttons):** up to 30 Actions and 6 Hot Buttons per character, seeded with `get all from corpse`, `inventory`, `drink water`, `eat bread`, `yibble` and smile / hit / look / flee (S H L F). Tap sends (`;` splits like a typed line) and closes the card; double tap edits the words and one of six colours; hold and drag reorders, a rightward swipe deletes an action, dragging an action below the list makes it a hot button, and dragging a hot button out of its well returns it to Actions. A text lives in one list only. Saved under the iOS keys `im.actionShortcuts.<name>` and `im.hotButtons.<name>`; iCloud sync has no Android counterpart, so lists stay on the device.
+- **PR #184:** while a field in the right card has the keyboard, the list is shortened by the keyboard plus a 12 dp gap and the editing row (field, trash, and swatches) is scrolled to rest just above the keys.
+- **Splash (PR #183):** a white cover for three seconds, then a 0.35 s fade: the app name, "by Frederick Manligas Nacino", "Nilgiri the Forgotten World / by / Robert Jeremy Bogue and Frederick Nacino", and the version line an eighth of the screen down, with the knight and dice fitted underneath. Session restore runs behind it; the command keyboard waits for it.
 
 Secrets are never in plain preferences: the token, session id, and password are encrypted per character (`token.<slug>` and so on, as on iOS) with an AES key that lives in the Android Keystore. `allowBackup` is off so ciphertext is never restored onto a device without its key.
 
@@ -184,12 +206,14 @@ Done (Milestone 2, multi-character and vitals):
 6. **Multi-character** — up to six characters, picker, add / switch / unlink with fallback, `POST /active`, `GET /characters`.
 7. **Vitals and chrome** — HMV header with the PR #182 sequence gate, death banner, XP/level pulses, compass exit chips, per-character grey last command (PR #181).
 
-Next (Milestone 3):
+Done (Milestone 3, play-screen chrome — client-side porting complete):
 
-8. **Action slots and hot buttons** — port `ActionSlots` / `HotButton` (with PR #184).
-9. **Keyboard settings and Matrix Mode** — per-character switches from `KeyboardPreferences`; *Keep last command* moves there.
-10. **Splash** — PR #183.
-11. **Tab M8 polish** — 1280×800 landscape/portrait layout, density, word highlight, resume reveal, and memory use on 3 GB RAM.
+8. **Action slots and hot buttons** — `ActionSlots` / `HotButton` with PR #184.
+9. **Keyboard settings and Matrix Mode** — per-character switches; *Keep last command* lives there.
+10. **Splash** — PR #183 credits cover with the knight-and-dice art.
+11. **Tab M8 polish** — adjustResize / edge-to-edge insets, portrait and landscape layout, folding compass, shrinking hot buttons, bounded memory.
+
+Not ported yet (small iOS details): the hilited log word that hot buttons and actions append, the resume reveal animation, the Say button, and iCloud sync of lists and switches.
 
 Paused:
 
