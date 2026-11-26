@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -110,6 +111,9 @@ private const val TRANSCRIPT_COLUMNS = 80
 
 /** Rows whose bottom is within this much of the viewport bottom count as "at the bottom" (iOS: 80pt). */
 private val BOTTOM_SLACK = 80.dp
+
+/** Key of the zero-height item after the last transcript row. */
+private const val BOTTOM_ANCHOR_KEY = "transcript-bottom"
 
 /**
  * The play screen: ANSI transcript on a black terminal surface, the command
@@ -420,27 +424,60 @@ private fun Transcript(state: SessionUiState, modifier: Modifier = Modifier) {
         val renderer = remember(state.character, matrix) { TranscriptRenderer(matrix) }
         val rows = remember(renderer, state.lines) { renderer.render(state.lines, TRANSCRIPT_COLUMNS) }
 
-        val listState = rememberLazyListState()
+        // A fresh list, pin and count per character, so a switch (or the
+        // first login) always opens on that character's newest line.
+        val listState = remember(state.character) { LazyListState() }
         val scope = rememberCoroutineScope()
         val slackPx = with(density) { BOTTOM_SLACK.roundToPx() }
 
-        // Follow new output only while the reader is at the bottom. Updated
-        // when a scroll settles, so a row arriving mid-layout cannot flip it.
-        var follow by remember { mutableStateOf(true) }
-        var unseen by remember { mutableIntStateOf(0) }
+        // Port of the iOS `stickToBottom` pin. It starts on, and only the
+        // reader changes it: a scroll that began with a finger drag sets it
+        // from where that scroll came to rest. The keyboard, the compass,
+        // rotation and our own snaps resize or move the list without a drag,
+        // so they never drop it.
+        var follow by remember(state.character) { mutableStateOf(true) }
+        var unseen by remember(state.character) { mutableIntStateOf(0) }
+        // Index of the zero-height anchor after the last row. Scrolling to it
+        // lands on the true end of the content (the whole last row and the
+        // bottom padding), because the list cannot scroll past its end.
+        val bottomIndex = rows.size
+        val currentBottom by rememberUpdatedState(bottomIndex)
         LaunchedEffect(listState) {
-            snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-                if (!scrolling) {
-                    follow = listState.isNearBottom(slackPx)
-                    if (follow) unseen = 0
+            var dragged = false
+            launch {
+                listState.interactionSource.interactions.collect {
+                    if (it is DragInteraction.Start) dragged = true
                 }
             }
+            // One collector, so a scroll that just ended is judged before the
+            // pin acts on it. Re-snaps whenever the end slipped out of view
+            // while pinned: the viewport shrank (keyboard up, compass shown,
+            // rotation), a row was added or grew, or a resume batch landed.
+            var wasScrolling = false
+            snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+                .collect { (scrolling, canScrollForward) ->
+                    if (scrolling) {
+                        wasScrolling = true
+                        return@collect
+                    }
+                    if (wasScrolling) {
+                        wasScrolling = false
+                        if (dragged) {
+                            dragged = false
+                            follow = listState.isNearBottom(slackPx)
+                        }
+                    }
+                    if (follow) {
+                        unseen = 0
+                        if (canScrollForward) listState.scrollToItem(currentBottom)
+                    }
+                }
         }
         val lastKey = rows.lastOrNull()?.key
-        LaunchedEffect(lastKey) {
+        LaunchedEffect(listState, lastKey) {
             if (rows.isEmpty()) return@LaunchedEffect
             if (follow) {
-                listState.scrollToItem(rows.lastIndex)
+                if (!listState.isScrollInProgress) listState.scrollToItem(bottomIndex)
             } else {
                 unseen++
             }
@@ -465,16 +502,15 @@ private fun Transcript(state: SessionUiState, modifier: Modifier = Modifier) {
                         is TranscriptRow.Separator -> SeparatorRow(row.stamp)
                     }
                 }
+                item(key = BOTTOM_ANCHOR_KEY, contentType = BOTTOM_ANCHOR_KEY) { Spacer(Modifier.fillMaxWidth()) }
             }
         }
 
         if (!follow && rows.isNotEmpty()) {
             val jump: () -> Unit = {
-                scope.launch {
-                    listState.scrollToItem(rows.lastIndex)
-                    follow = true
-                    unseen = 0
-                }
+                follow = true
+                unseen = 0
+                scope.launch { listState.scrollToItem(bottomIndex) }
             }
             if (unseen > 0) {
                 ExtendedFloatingActionButton(
