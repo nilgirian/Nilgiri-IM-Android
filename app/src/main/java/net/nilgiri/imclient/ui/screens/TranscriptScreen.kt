@@ -57,7 +57,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -458,7 +457,6 @@ private fun Transcript(
         // A fresh list, pin and count per character, so a switch (or the
         // first login) always opens on that character's newest line.
         val listState = remember(state.character) { LazyListState() }
-        val scope = rememberCoroutineScope()
         val slackPx = with(density) { BOTTOM_SLACK.roundToPx() }
 
         // Port of the iOS `stickToBottom` pin. It starts on, and only the
@@ -473,6 +471,26 @@ private fun Transcript(
         // bottom padding), because the list cannot scroll past its end.
         val bottomIndex = rows.size
         val currentBottom by rememberUpdatedState(bottomIndex)
+        // Every snap is a request applied on the next measure, never a
+        // suspending scroll. A suspending scrollToItem from two coroutines
+        // (this collector and the new-line effect below, both firing as
+        // "Enter the game" lands its batch while the keyboard rises) let the
+        // second cancel the first through the scroll mutex, and that
+        // CancellationException ended the collector for good: from then on
+        // nothing followed the keyboard. A request cannot be cancelled and
+        // does not fight a finger's scroll.
+        fun snapToBottom() {
+            if (!listState.isScrollInProgress) listState.requestScrollToItem(currentBottom)
+        }
+        // Entering the game from the welcome menu always lands on the newest
+        // line, even if the reader had scrolled up to read the banner.
+        LaunchedEffect(listState, state.atMenu) {
+            if (!state.atMenu) {
+                follow = true
+                unseen = 0
+                snapToBottom()
+            }
+        }
         LaunchedEffect(listState) {
             var dragged = false
             launch {
@@ -484,8 +502,19 @@ private fun Transcript(
             // pin acts on it. Re-snaps whenever the end slipped out of view
             // while pinned: the viewport shrank (keyboard up, compass shown,
             // rotation), a row was added or grew, or a resume batch landed.
+            // The viewport height and row count are part of the key, so each
+            // frame of the keyboard animation is a new emission even while
+            // "can scroll forward" stays true from one frame to the next.
             var wasScrolling = false
-            snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            snapshotFlow {
+                val info = listState.layoutInfo
+                PinProbe(
+                    scrolling = listState.isScrollInProgress,
+                    canScrollForward = listState.canScrollForward,
+                    viewportHeight = info.viewportSize.height,
+                    itemCount = info.totalItemsCount,
+                )
+            }
                 .collect { (scrolling, canScrollForward) ->
                     if (scrolling) {
                         wasScrolling = true
@@ -500,7 +529,7 @@ private fun Transcript(
                     }
                     if (follow) {
                         unseen = 0
-                        if (canScrollForward) listState.scrollToItem(currentBottom)
+                        if (canScrollForward) snapToBottom()
                     }
                 }
         }
@@ -538,7 +567,7 @@ private fun Transcript(
         LaunchedEffect(listState, lastKey) {
             if (rows.isEmpty()) return@LaunchedEffect
             if (follow) {
-                if (!listState.isScrollInProgress) listState.scrollToItem(bottomIndex)
+                snapToBottom()
             } else {
                 unseen++
             }
@@ -580,7 +609,7 @@ private fun Transcript(
             val jump: () -> Unit = {
                 follow = true
                 unseen = 0
-                scope.launch { listState.scrollToItem(bottomIndex) }
+                listState.requestScrollToItem(bottomIndex)
             }
             if (unseen > 0) {
                 ExtendedFloatingActionButton(
@@ -608,6 +637,14 @@ private fun Transcript(
         }
     }
 }
+
+/** What the bottom pin watches; a new value on every viewport or row-count change. */
+private data class PinProbe(
+    val scrolling: Boolean,
+    val canScrollForward: Boolean,
+    val viewportHeight: Int,
+    val itemCount: Int,
+)
 
 /**
  * One hilited word, port of iOS `WordHilite`: tied to its row by key and
