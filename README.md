@@ -87,7 +87,7 @@ The iOS app is a single `IMSession` (`ObservableObject`) plus SwiftUI screens. T
 | `ActionMenuStore`, `ActionSlotsDrawer`, `HotButtonStack` | `ui/actions/ActionMenu`, `ui/screens/ActionSlots` | Right Actions / Hot Buttons card (swipe left on the log) and the play-screen hot buttons |
 | `MatrixShade` | `ui/theme/Matrix` | Matrix Mode green, applied to the Material palette, the ANSI paint, and the play chrome |
 | `LaunchSplash` | `ui/screens/LaunchSplash` | White credits cover with the knight-and-dice art (PR #183) |
-| `GameMenuPanel` | `GameMenuPanel` in `TranscriptScreen` | Enter the game (`1`), Change password (`POST /password`), Quit (`0`) |
+| `GameMenuPanel` | `GameMenuPanel` in `TranscriptScreen` | Enter the game (`1`), Change password (`POST /password`), Quit (`0`), Delete character (`3`, only when the menu lists it) |
 | `Ansi.swift` | `ui/terminal/Ansi`, `AnsiText`, `TranscriptRenderer` | SGR parser, 80-column wrap and the communication wrap, links, colour carried across rows |
 | `IMSession` | `session/ImSessionManager` + `SessionUiState` | Login, resume, re-login, park, stream, poll, transcript buffer, menu, creation |
 | `Models.swift` | `data/model/ImModels.kt`, `JsonFields.kt` | Login, since, lines, create steps, outage and device-limit decoding |
@@ -187,6 +187,7 @@ JSON `Content-Type` is `application/json`. Authenticated session calls send `Aut
 - 409 with `{error:"device limit"}`: no seventh character; message "This device already has 6 characters."
 - Outage alert (OK / Retry): proxy (unreachable, or Apache 502/503) vs server (`503` + `{error:"mud_unavailable"}`). Some creation timeouts stay on the form instead of this alert.
 - Welcome menu choices sent as `POST /input`: `1` enters the game, `0` quits and unlinks. Change password is a dialog that calls `POST /password`, not menu choice `2`.
+- Delete character (Neo-Nilgiri PR #201): the red button under Quit shows only when the newest welcome menu text (ANSI stripped) contains `3) Delete this character.`, so it follows character switches, reconnects and `/since` catch-up. The dialog shows the game's warning and asks for the current password twice. Confirm sends `3`, then answers `Enter your current password to confirm deletion:` and `Re-enter your current password to permanently delete this character:` with the password; neither password goes into command history. `Your character has been permanently deleted. Good-bye!` (or the session closing after the second password) unlinks the character and forgets its token, session id, password and roster slot, then switches to the next character or shows login, with a "Character deleted" notice. `Immortals cannot self-delete.` and `That password is incorrect.` / `Character deletion cancelled.` are shown in the dialog and the character stays linked. A deleted name answers login, resume and creation with `That character can no longer be used.`, which is shown as is; the stored password and roster entry for that name are dropped so it is not retried.
 
 ## Standing workflow
 

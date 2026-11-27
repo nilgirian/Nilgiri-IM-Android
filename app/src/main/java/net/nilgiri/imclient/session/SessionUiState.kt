@@ -49,6 +49,11 @@ data class SessionUiState(
     val atMenu: Boolean = false,
     /** A menu choice is in flight. */
     val menuBusy: Boolean = false,
+    /**
+     * One-shot message shown over any screen until dismissed: the character
+     * deletion confirmation. Null hides it.
+     */
+    val notice: String? = null,
     val parked: Boolean = false,
     /** Transcript rows: server lines plus local disconnect separators. */
     val lines: List<LineDto> = emptyList(),

@@ -104,6 +104,18 @@ fun NilgiriImApp(
             LaunchSplash()
         }
 
+        val notice = state.notice
+        if (notice != null) {
+            AlertDialog(
+                onDismissRequest = { session.dismissNotice() },
+                title = { Text("Character deleted") },
+                text = { Text(notice) },
+                confirmButton = {
+                    TextButton(onClick = { session.dismissNotice() }) { Text("OK") }
+                },
+            )
+        }
+
         val outage = state.outage
         if (outage != null) {
             AlertDialog(

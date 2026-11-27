@@ -12,9 +12,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -123,6 +125,10 @@ class ImSessionManager(
     private var suppressOutageDismiss = false
     private var outageFollowUp: OutageFollowUp = OutageFollowUp.Login
     private var menuExit = false
+
+    /** Set once the second delete password went out, until the outcome is known. */
+    private var deletingCharacter: String? = null
+    private var completingDeletion = false
     private var didRestore = false
     private var didAutoLogin = false
     private var desiredParked = false
@@ -423,6 +429,24 @@ class ImSessionManager(
     }
 
     /**
+     * Welcome-menu self-delete (Neo-Nilgiri PR #201): chooses `3`, then
+     * answers the game's two password prompts with [password] and
+     * [confirmPassword]. [onResult] gets null once the character is deleted
+     * (it is then unlinked from this device and [SessionUiState.notice]
+     * confirms it), else the game's message to show; the character then
+     * stays linked on the menu. The passwords are posted as answers only:
+     * they never enter the command history or the grey last command.
+     */
+    fun deleteCharacter(password: String, confirmPassword: String, onResult: (String?) -> Unit) {
+        scope.launch { onResult(deleteCharacterInternal(password, confirmPassword)) }
+    }
+
+    /** Hides [SessionUiState.notice]. */
+    fun dismissNotice() {
+        ui { copy(notice = null) }
+    }
+
+    /**
      * `closeMud = true` sends `POST /close` and unlinks this character.
      * `false` parks and returns to the login screen, keeping the stored bearer
      * so "Resume parked session" reattaches.
@@ -531,6 +555,27 @@ class ImSessionManager(
         }
     }
 
+    /**
+     * The game refused the name as deleted. Show its sentence, do not offer
+     * to create it (the name is blocked there too), and forget the stored
+     * password so no resume or auto-login tries it again.
+     */
+    private suspend fun retiredNameLogin() {
+        val who = name
+        ui { copy(characterMissing = false) }
+        if (!current.addingCharacter && !character.isNullOrEmpty() && character.equals(who, ignoreCase = true)) {
+            // The character on screen was deleted elsewhere: unlink it like a deletion here.
+            retireActiveCharacter(CharacterDeletion.RETIRED_NAME)
+        } else if (!current.addingCharacter) {
+            atMenu = false
+            ui { copy(menuBusy = false) }
+            stopLive()
+            token = null
+        }
+        if (who.isNotEmpty()) forgetDeletedCharacter(who)
+        status = CharacterDeletion.RETIRED_NAME
+    }
+
     private suspend fun passwordLogin() {
         ui { copy(characterMissing = false) }
         if (name.isEmpty()) return
@@ -582,6 +627,10 @@ class ImSessionManager(
         if (result.status == 401) {
             // Wrong password leaves the parked session alone. Do not close it.
             val message = ServerErrors.errorField(api.json, result.body) ?: "Login failed (401)"
+            if (CharacterDeletion.isRetiredName(message)) {
+                retiredNameLogin()
+                return
+            }
             status = message
             ui { copy(characterMissing = ServerErrors.indicatesMissingCharacter(message)) }
             // Another character's login failed. The one on screen stays connected.
@@ -594,6 +643,10 @@ class ImSessionManager(
         }
         if (result.status != 200) {
             val message = ServerErrors.errorField(api.json, result.body) ?: "Login failed (${result.status})"
+            if (CharacterDeletion.isRetiredName(message)) {
+                retiredNameLogin()
+                return
+            }
             status = message
             ui {
                 copy(
@@ -952,6 +1005,12 @@ class ImSessionManager(
     /** Menu quit, or park while the menu is up (`{"closed":true}`). */
     private suspend fun finishMenuUnlink() {
         menuExit = false
+        // The close after the last delete password is the game's Good-bye.
+        val deleting = deletingCharacter
+        if (deleting != null) {
+            completeCharacterDeletion(deleting)
+            return
+        }
         retireActiveCharacter("Unlinked. The MUD session is closed.")
     }
 
@@ -1124,6 +1183,142 @@ class ImSessionManager(
             if (token != null) status = failureMessage(e)
         } finally {
             ui { copy(menuBusy = false) }
+        }
+    }
+
+    /**
+     * Drives menu choice `3`. Each step waits (up to [DELETE_STEP_TIMEOUT_MS])
+     * for the game's next line after the input that was just posted, so a
+     * password is only ever sent in answer to its own prompt. Any other
+     * answer ends the flow and nothing further is sent.
+     */
+    private suspend fun deleteCharacterInternal(first: String, second: String): String? {
+        if (first.isEmpty() || second.isEmpty()) return "Enter your current password twice."
+        if (first != second) return "The passwords do not match."
+        val who = character
+        if (who.isNullOrEmpty() || token == null) return "No character is signed in."
+        if (!atMenu || current.menuBusy) return "Deleting is only available on the welcome menu."
+        ui { copy(menuBusy = true) }
+        try {
+            when (deleteStep("3", CharacterDeletion.PROMPT_FIRST, CharacterDeletion.IMMORTAL)) {
+                CharacterDeletion.PROMPT_FIRST -> Unit
+                CharacterDeletion.IMMORTAL -> return CharacterDeletion.IMMORTAL
+                DELETE_STEP_CLOSED -> return deletionClosedEarly()
+                else -> return "The game did not ask for your password. Nothing was deleted."
+            }
+            when (
+                deleteStep(first, CharacterDeletion.PROMPT_SECOND, CharacterDeletion.INCORRECT, CharacterDeletion.CANCELLED)
+            ) {
+                CharacterDeletion.PROMPT_SECOND -> Unit
+                CharacterDeletion.INCORRECT, CharacterDeletion.CANCELLED -> return deletionRefused()
+                DELETE_STEP_CLOSED -> return deletionClosedEarly()
+                else -> return "The game did not answer. ${CharacterDeletion.CANCELLED}"
+            }
+            // From here a closed session means the deletion went through, so
+            // a close seen by the stream or a poll first is not a plain unlink.
+            deletingCharacter = who
+            menuExit = true
+            return when (
+                deleteStep(second, CharacterDeletion.DELETED, CharacterDeletion.INCORRECT, CharacterDeletion.CANCELLED)
+            ) {
+                CharacterDeletion.DELETED, DELETE_STEP_CLOSED -> {
+                    completeCharacterDeletion(who)
+                    null
+                }
+                CharacterDeletion.INCORRECT, CharacterDeletion.CANCELLED -> {
+                    deletingCharacter = null
+                    menuExit = false
+                    deletionRefused()
+                }
+                else -> {
+                    deletingCharacter = null
+                    menuExit = false
+                    "The game did not confirm the deletion. Check the transcript before trying again."
+                }
+            }
+        } finally {
+            ui { copy(menuBusy = false) }
+        }
+    }
+
+    /**
+     * Posts [input] to the menu and waits for the first newer game line that
+     * contains one of [answers]. Returns that answer, [DELETE_STEP_CLOSED]
+     * when the session closed, or null on a failed post or a timeout.
+     */
+    private suspend fun deleteStep(input: String, vararg answers: String): String? {
+        val mark = current.lines.lastOrNull { it.isServerLine }?.seq ?: 0L
+        val data = try {
+            post(ImServer.Paths.INPUT, buildJsonObject { put("text", input) })
+        } catch (e: Exception) {
+            if (e !is IOException && e !is HttpFailure) throw e
+            return if (deletingCharacter != null) DELETE_STEP_CLOSED else null
+        }
+        if (responseClosed(data)) return DELETE_STEP_CLOSED
+        fun answerIn(lines: List<LineDto>): String? {
+            for (text in CharacterDeletion.plainLinesAfter(lines, mark)) {
+                answers.firstOrNull { text.contains(it, ignoreCase = true) }?.let { return it }
+            }
+            return null
+        }
+        return withTimeoutOrNull(DELETE_STEP_TIMEOUT_MS) {
+            val reached = state.first { st ->
+                st.character == null || !st.character.equals(character, ignoreCase = true) || answerIn(st.lines) != null
+            }
+            answerIn(reached.lines) ?: DELETE_STEP_CLOSED
+        }
+    }
+
+    /** Wrong password or abort. The game cancels; the character stays linked. */
+    private fun deletionRefused(): String =
+        "${CharacterDeletion.INCORRECT} ${CharacterDeletion.CANCELLED}"
+
+    private fun deletionClosedEarly(): String =
+        "The session closed before the game confirmed. Nothing was deleted."
+
+    /**
+     * The game deleted [who]. Same cleanup as an unlink (best-effort `POST
+     * /close`, the bearer, the roster entry, then the next character or
+     * login), and the stored password goes too: the name cannot log in again.
+     */
+    private suspend fun completeCharacterDeletion(who: String) {
+        // The Good-bye line and the stream's close can both land here.
+        if (completingDeletion) return
+        completingDeletion = true
+        try {
+            menuExit = false
+            if (character.equals(who, ignoreCase = true)) {
+                stopLive()
+                if (token != null) {
+                    try {
+                        post(ImServer.Paths.CLOSE, JsonObject(emptyMap()))
+                    } catch (e: Exception) {
+                        if (e !is IOException && e !is HttpFailure) throw e
+                    }
+                }
+                retireActiveCharacter(CharacterDeletion.DELETED)
+            }
+            forgetDeletedCharacter(who)
+            ui { copy(notice = "$who has been permanently deleted and removed from this device.") }
+        } finally {
+            deletingCharacter = null
+            completingDeletion = false
+        }
+    }
+
+    /** Drops every local trace of a name the game will no longer accept. */
+    private fun forgetDeletedCharacter(who: String) {
+        secrets.setPassword(who, null)
+        secrets.setToken(who, null)
+        secrets.setSessionId(who, null)
+        dropFromRoster(who)
+        val key = characterKey(who)
+        held.remove(key)
+        ui { copy(lastCommands = lastCommands - key) }
+        if (characterKey(name) == key) {
+            name = ""
+            password = ""
+            passwordOwner = null
         }
     }
 
@@ -1546,8 +1741,12 @@ class ImSessionManager(
     }
 
     /** `exists` means the name is taken. Any other string is shown unchanged. */
-    private fun creationErrorCopy(error: String): String =
-        if (error.trim().equals("exists", ignoreCase = true)) "That name has already been taken" else error
+    private fun creationErrorCopy(error: String): String = when {
+        error.trim().equals("exists", ignoreCase = true) -> "That name has already been taken"
+        // A deleted name is blocked at QNAME.
+        CharacterDeletion.isRetiredName(error) -> CharacterDeletion.RETIRED_NAME
+        else -> error
+    }
 
     private fun deleteCreation(cid: String) {
         scope.launch { performDeleteCreation(cid) }
@@ -2577,6 +2776,12 @@ class ImSessionManager(
     }
 
     companion object {
+        /** How long each delete step waits for the game's answer. */
+        private const val DELETE_STEP_TIMEOUT_MS = 15_000L
+
+        /** [deleteStep] result when the session closed instead of answering. */
+        private const val DELETE_STEP_CLOSED = "\u0000closed"
+
         /** iOS `trimmed`: the transcript keeps the newest 4000 server lines. */
         const val MAX_LINES = 4000
         const val POLL_INTERVAL_MS = 2_000L

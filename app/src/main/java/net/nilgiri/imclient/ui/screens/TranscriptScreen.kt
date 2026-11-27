@@ -34,6 +34,8 @@ import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -95,6 +97,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import net.nilgiri.imclient.data.local.PlaySettings
 import net.nilgiri.imclient.data.local.PlaySwitch
+import net.nilgiri.imclient.session.CharacterDeletion
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.SessionUiState
 import net.nilgiri.imclient.ui.actions.ActionMenuStore
@@ -1001,6 +1004,9 @@ private fun CommandBar(
 @Composable
 private fun GameMenuPanel(state: SessionUiState, session: ImSessionManager) {
     var changing by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable(state.character) { mutableStateOf(false) }
+    // Only a server that lists "3) Delete this character." on this menu gets the button.
+    val offersDelete = remember(state.lines) { CharacterDeletion.menuOffersDelete(state.lines) }
     Surface(color = ChromeBar) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1038,9 +1044,99 @@ private fun GameMenuPanel(state: SessionUiState, session: ImSessionManager) {
                         Text("Quit")
                     }
                 }
+                if (offersDelete) {
+                    TextButton(
+                        onClick = { deleting = true },
+                        enabled = !state.menuBusy,
+                        colors = ButtonDefaults.textButtonColors(contentColor = NilgiriError),
+                    ) {
+                        Text("Delete character", fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }
+    if (deleting) {
+        DeleteCharacterDialog(
+            character = state.character.orEmpty(),
+            session = session,
+            onDismiss = { deleting = false },
+        )
+    }
+}
+
+/**
+ * Menu choice `3`: the game's own warning, then the current password twice.
+ * Confirm stays off until both fields are filled and match. The passwords go
+ * only to the game's two prompts, never into history.
+ */
+@Composable
+private fun DeleteCharacterDialog(character: String, session: ImSessionManager, onDismiss: () -> Unit) {
+    var first by remember { mutableStateOf("") }
+    var second by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val ready = first.isNotEmpty() && second.isNotEmpty() && first == second
+
+    fun submit() {
+        if (busy || !ready) return
+        error = null
+        busy = true
+        session.deleteCharacter(first, second) { message ->
+            busy = false
+            first = ""
+            second = ""
+            if (message == null) onDismiss() else error = message
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = NilgiriError) },
+        title = { Text(if (character.isEmpty()) "Delete character?" else "Delete $character?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(CharacterDeletion.WARNING, color = NilgiriError, fontWeight = FontWeight.SemiBold)
+                Text("This cannot be undone. Enter your current password twice to confirm.")
+                RevealablePasswordField(
+                    value = first,
+                    onValueChange = { first = it; error = null },
+                    label = "Current password",
+                    enabled = !busy,
+                    imeAction = ImeAction.Next,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                RevealablePasswordField(
+                    value = second,
+                    onValueChange = { second = it; error = null },
+                    label = "Re-enter current password",
+                    enabled = !busy,
+                    onImeAction = { submit() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (second.isNotEmpty() && first.isNotEmpty() && first != second) {
+                    Text("The passwords do not match.", color = NilgiriError, style = MaterialTheme.typography.bodySmall)
+                }
+                error?.let { Text(it, color = NilgiriError, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { submit() },
+                enabled = ready && !busy,
+                colors = ButtonDefaults.buttonColors(containerColor = NilgiriError, contentColor = Color.White),
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(8.dp))
+                }
+                Text("Delete forever")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
