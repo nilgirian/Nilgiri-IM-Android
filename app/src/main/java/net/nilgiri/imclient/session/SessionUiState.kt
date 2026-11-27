@@ -59,6 +59,14 @@ data class SessionUiState(
      * command bar, compass, and hot buttons give way to the Reconnect banner.
      */
     val detached: Boolean = false,
+    /**
+     * iOS `pendingResumeReveal`: set with the login or since batch that
+     * brought a disconnect separator, cleared once the transcript has eased
+     * to the bottom. While true the transcript does not snap to the bottom.
+     */
+    val pendingResumeReveal: Boolean = false,
+    /** Separator row the reveal parks on before easing to the newest line. */
+    val resumeSeparatorId: String? = null,
     /** A re-login of the detached session is in flight. */
     val reconnecting: Boolean = false,
     /** Why the banner is up: a wizlock sentence or a short local line. */

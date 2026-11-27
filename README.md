@@ -34,6 +34,32 @@ Compose BOM is pinned to `2026.06.01`. Compose 1.12 / BOM `2026.08.00` and later
 
 `gradlew`, `gradlew.bat`, and `gradle/wrapper/gradle-wrapper.jar` are included (official Gradle 8.13 wrapper files). `gradle-wrapper.properties` requests **Gradle 8.13**, which matches Android Gradle Plugin 8.13.2. The machine that cut this scaffold did not have a system `gradle` or the Android SDK, so the wrapper was not regenerated with `gradle wrapper` and the project has not been compiled here. Android Studio will download the Gradle 8.13 distribution on first sync.
 
+### Signed release APK (no Android Studio)
+
+Release signing reads a gitignored `keystore.properties` at the repo root. Without it `assembleRelease` still builds, but unsigned, and debug builds never need it.
+
+1. Create a keystore once (keep it and its passwords somewhere safe; losing it means a new install can't update the old one):
+
+```bash
+keytool -genkeypair -v -keystore nilgiri-release.jks -alias nilgiri \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+2. Copy the template and fill in the passwords and alias you just used:
+
+```bash
+cp keystore.properties.example keystore.properties
+```
+
+3. Build and install on the Tab M8:
+
+```bash
+./gradlew assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+`keystore.properties`, `*.jks`, and `*.keystore` are in `.gitignore`, so the key and passwords never enter git. A debug build installed from Android Studio is signed with a different key: uninstall it before installing the release APK (and vice versa).
+
 ### Lenovo Tab M8 over ADB
 
 1. On the tablet: **Settings → About tablet** and tap **Build number** seven times to enable developer options.
@@ -219,7 +245,9 @@ Done (Milestone 3, play-screen chrome — client-side porting complete):
 10. **Splash** — PR #183 credits cover with the knight-and-dice art.
 11. **Tab M8 polish** — adjustResize / edge-to-edge insets, portrait and landscape layout, folding compass, shrinking hot buttons, bounded memory.
 
-Not ported yet (small iOS details): the resume reveal animation, and iCloud sync of lists and switches.
+Done since: **resume reveal** (iOS `beginReveal`: on a login or since batch that brings a disconnect separator, the separator is parked on the bottom edge, held 0.4 s, then eased to the newest line over 1.0 s ease-in-out; a drag stops it, the launch cover and a character switch skip it) and a **signed release APK** via `keystore.properties`.
+
+Not ported yet (small iOS details): iCloud sync of lists and switches.
 
 Paused:
 

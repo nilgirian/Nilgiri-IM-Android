@@ -1,11 +1,15 @@
 package net.nilgiri.imclient.ui.screens
 
 import android.content.res.Configuration
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +67,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -95,6 +100,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import net.nilgiri.imclient.data.local.PlaySettings
 import net.nilgiri.imclient.data.local.PlaySwitch
@@ -241,6 +250,8 @@ fun TranscriptScreen(
                     state = state,
                     hilite = hilite,
                     onHilite = { hilite = it },
+                    launchSplashVisible = launchSplashVisible,
+                    onRevealFinished = session::finishResumeReveal,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (!inputLocked) {
@@ -457,6 +468,8 @@ private fun Transcript(
     state: SessionUiState,
     hilite: WordHilite?,
     onHilite: (WordHilite?) -> Unit,
+    launchSplashVisible: Boolean,
+    onRevealFinished: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -514,10 +527,19 @@ private fun Transcript(
         fun snapToBottom() {
             if (!listState.isScrollInProgress) listState.requestScrollToItem(currentBottom)
         }
+        // iOS `revealBlocksBottomPin`: a resume reveal owns the offset until it
+        // has eased to the bottom. The launch cover is not that reveal.
+        var revealing by remember(listState) { mutableStateOf(false) }
+        // Bumped by each finger drag, so a reveal that is waiting can tell
+        // the reader took over (iOS `scrollViewWillBeginDragging`).
+        var dragSerial by remember(listState) { mutableIntStateOf(0) }
+        val blocksPin by rememberUpdatedState(
+            revealing || (state.pendingResumeReveal && !launchSplashVisible),
+        )
         // Entering the game from the welcome menu always lands on the newest
         // line, even if the reader had scrolled up to read the banner.
         LaunchedEffect(listState, state.atMenu, state.detached) {
-            if (!state.atMenu) {
+            if (!state.atMenu && !blocksPin) {
                 follow = true
                 unseen = 0
                 snapToBottom()
@@ -527,7 +549,10 @@ private fun Transcript(
             var dragged = false
             launch {
                 listState.interactionSource.interactions.collect {
-                    if (it is DragInteraction.Start) dragged = true
+                    if (it is DragInteraction.Start) {
+                        dragged = true
+                        dragSerial++
+                    }
                 }
             }
             // One collector, so a scroll that just ended is judged before the
@@ -559,7 +584,7 @@ private fun Transcript(
                             follow = listState.isNearBottom(slackPx)
                         }
                     }
-                    if (follow) {
+                    if (follow && !blocksPin) {
                         unseen = 0
                         if (canScrollForward) snapToBottom()
                     }
@@ -599,9 +624,63 @@ private fun Transcript(
         LaunchedEffect(listState, lastKey) {
             if (rows.isEmpty()) return@LaunchedEffect
             if (follow) {
-                snapToBottom()
+                if (!blocksPin) snapToBottom()
             } else {
                 unseen++
+            }
+        }
+
+        // Port of the iOS resume reveal (`beginReveal`): a login or since batch
+        // that brought a disconnect separator parks the separator on the
+        // bottom edge (what the reader saw before leaving), holds 0.4 s, then
+        // eases to the newest line over 1.0 s ease-in-out. A finger drag ends
+        // it where the reader left it. Under the launch cover it is skipped
+        // and the log stays pinned (iOS `prepareForLaunchSplashEnd`).
+        val currentRows by rememberUpdatedState(rows)
+        val revealId = state.resumeSeparatorId
+        LaunchedEffect(listState, state.pendingResumeReveal, revealId, launchSplashVisible) {
+            if (!state.pendingResumeReveal || revealId == null) return@LaunchedEffect
+            fun finish(pin: Boolean) {
+                revealing = false
+                if (pin) {
+                    follow = true
+                    unseen = 0
+                    snapToBottom()
+                }
+                onRevealFinished(revealId)
+            }
+            if (launchSplashVisible) {
+                finish(pin = true)
+                return@LaunchedEffect
+            }
+            revealing = true
+            try {
+                // Let the batch lay out first (iOS `DispatchQueue.main.async`).
+                withFrameNanos { }
+                val drags = dragSerial
+                if (!jumpToSeparator(listState, currentRows, revealId)) {
+                    finish(pin = true)
+                    return@LaunchedEffect
+                }
+                delay(REVEAL_HOLD_MS)
+                if (dragSerial != drags) {
+                    finish(pin = false)
+                    return@LaunchedEffect
+                }
+                jumpToSeparator(listState, currentRows, revealId)
+                listState.animateScrollBy(
+                    remainingScroll(listState),
+                    tween(durationMillis = REVEAL_EASE_MS, easing = RevealEasing),
+                )
+                finish(pin = dragSerial == drags)
+            } catch (e: CancellationException) {
+                // Still active: a finger drag took the scroll (user input wins
+                // the scroll mutex). The drag decides the pin.
+                if (!currentCoroutineContext().isActive) {
+                    revealing = false
+                    throw e
+                }
+                finish(pin = false)
             }
         }
 
@@ -799,6 +878,43 @@ private fun Modifier.quickTap(onTap: (Offset) -> Unit): Modifier = pointerInput(
         }
         if (released == true) onTap(down.position)
     }
+}
+
+/** iOS `UIView.AnimationOptions.curveEaseInOut`. */
+private val RevealEasing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
+private const val REVEAL_HOLD_MS = 400L
+private const val REVEAL_EASE_MS = 1_000
+
+/**
+ * iOS `jumpToSeparator`: the separator row's bottom on the viewport's bottom
+ * edge, so the lines above are the ones the reader had already seen.
+ * False when the separator is no longer in the buffer.
+ */
+private suspend fun jumpToSeparator(listState: LazyListState, rows: List<TranscriptRow>, id: String): Boolean {
+    val index = rows.indexOfFirst { it is TranscriptRow.Separator && it.key == id }
+    if (index < 0) return false
+    listState.scrollToItem(index)
+    val info = listState.layoutInfo
+    val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return true
+    val viewport = info.viewportEndOffset - info.afterContentPadding - item.offset
+    val back = viewport - item.size
+    if (back > 0) listState.scrollBy(-back.toFloat())
+    return true
+}
+
+/**
+ * Distance from here to the end of the list. Rows past the visible window
+ * are not measured yet, so they count at the visible rows' average height;
+ * the pin after the ease lands exactly on the newest line.
+ */
+private fun remainingScroll(listState: LazyListState): Float {
+    val info = listState.layoutInfo
+    val visible = info.visibleItemsInfo
+    val last = visible.lastOrNull() ?: return 0f
+    val average = visible.sumOf { it.size }.toFloat() / visible.size
+    val beyond = (info.totalItemsCount - 1 - last.index).coerceAtLeast(0)
+    val tail = (last.offset + last.size - info.viewportEndOffset + info.afterContentPadding).coerceAtLeast(0)
+    return tail + beyond * average
 }
 
 private fun LazyListState.isNearBottom(slackPx: Int): Boolean {

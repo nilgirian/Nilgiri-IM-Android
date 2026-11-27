@@ -43,11 +43,11 @@ import net.nilgiri.imclient.data.model.OutageKind
 import net.nilgiri.imclient.data.model.ServerErrors
 import net.nilgiri.imclient.data.model.SinceResponse
 import net.nilgiri.imclient.data.model.SseEvent
-import net.nilgiri.imclient.ui.terminal.Ansi
 import net.nilgiri.imclient.data.network.HttpFailure
 import net.nilgiri.imclient.data.network.HttpResult
 import net.nilgiri.imclient.data.network.ImApiClient
 import net.nilgiri.imclient.data.network.ImServer
+import net.nilgiri.imclient.ui.terminal.Ansi
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -763,14 +763,16 @@ class ImSessionManager(
         if (login.resumed == false) {
             store.clearDisconnectMarker(character)
             store.clearShownDisconnect(character)
+            cancelResumeReveal()
         }
         if (!switching && login.resumed == true && includeSince) {
-            append(login.lines.orEmpty(), serverDisconnectedAt, adoptDeath = false)
+            append(login.lines.orEmpty(), serverDisconnectedAt, adoptDeath = false, animatedScroll = true)
         } else {
             replaceTranscript(
                 login.lines.orEmpty(),
                 serverDisconnectedAt,
                 trustCursor = !switching && login.resumed != false && nameMatchesHeld(),
+                animatedScroll = true,
             )
             if (includeSince && lines.isEmpty()) {
                 lastSeq = 0
@@ -828,7 +830,7 @@ class ImSessionManager(
      * poll keeps the default, so a death that arrives while playing still
      * updates the header when the stream is down.
      */
-    private suspend fun fetchSince(adoptDeath: Boolean = true): ResumeOutcome {
+    private suspend fun fetchSince(adoptDeath: Boolean = true, animatedScroll: Boolean = true): ResumeOutcome {
         val bearer = token
         val owner = sessionId
         if (bearer == null || owner.isNullOrEmpty()) return ResumeOutcome.Rejected
@@ -852,9 +854,9 @@ class ImSessionManager(
                 // restored session's first since is closed + resumed, and that
                 // response is what places the divider.
                 if (lines.isEmpty()) {
-                    replaceTranscript(since.lines, since.disconnectedAt)
+                    replaceTranscript(since.lines, since.disconnectedAt, animatedScroll = animatedScroll)
                 } else {
-                    append(since.lines, since.disconnectedAt, adoptDeath)
+                    append(since.lines, since.disconnectedAt, adoptDeath, animatedScroll)
                 }
                 applyArrivedMenu(since.menu, since.state, MenuWhenAbsent.Keep)
                 // A restored session is closed and resumed with the MUD gone.
@@ -1161,6 +1163,7 @@ class ImSessionManager(
     /** Drops the on-screen bearer and its roster entry. The password stays. */
     private fun forgetActiveToken() {
         screenGeneration += 1
+        cancelResumeReveal()
         clearDetached()
         val retiring = character
         stopLive()
@@ -1182,6 +1185,7 @@ class ImSessionManager(
      */
     private suspend fun retireActiveCharacter(statusMessage: String) {
         screenGeneration += 1
+        cancelResumeReveal()
         clearDetached()
         val retiring = character
         val retiringPassword = resolvedPassword(retiring ?: name)
@@ -1751,6 +1755,7 @@ class ImSessionManager(
         }
         didAutoLogin = true
         clearDetached()
+        cancelResumeReveal()
         noteDeviceCounts(login.deviceBound, login.deviceCount, login.deviceLimit)
         ui {
             copy(
@@ -1992,7 +1997,9 @@ class ImSessionManager(
         }
         install(slot)
         beginReentry()
-        val outcome = fetchSince(adoptDeath = false)
+        // The new character opens at the bottom; its separator stays but is
+        // not eased to (iOS `absorbNewSessionReveal`).
+        val outcome = fetchSince(adoptDeath = false, animatedScroll = false)
         when (outcome) {
             ResumeOutcome.Superseded -> {
                 // Another switch or a background stop owns the screen now.
@@ -2138,6 +2145,7 @@ class ImSessionManager(
     /** Puts a held character's session, transcript, and header on screen. */
     private fun install(slot: HeldCharacter) {
         screenGeneration += 1
+        cancelResumeReveal()
         canonicalReader.reset(characterKey(slot.name))
         val slotPassword = slot.password.ifEmpty { resolvedPassword(slot.name) }
         passwordOwner = slot.name
@@ -2413,6 +2421,7 @@ class ImSessionManager(
         incoming: List<LineDto>,
         serverDisconnectedAt: Long?,
         trustCursor: Boolean = true,
+        animatedScroll: Boolean = false,
     ) {
         // Another character's saved cursor is not a gap in this transcript.
         val seenSeq = if (trustCursor) lastSeq else 0L
@@ -2432,7 +2441,7 @@ class ImSessionManager(
         commitVitals()
         lastSeq = maxSeq
         val window = if (shown.size > MAX_LINES) shown.subList(shown.size - MAX_LINES, shown.size) else shown
-        lines = trimmed(applyingDisconnectSeparator(window, seenSeq, serverDisconnectedAt))
+        publishLines(trimmed(applyingDisconnectSeparator(window, seenSeq, serverDisconnectedAt)), animatedScroll)
         persistCursor()
     }
 
@@ -2440,6 +2449,7 @@ class ImSessionManager(
         incoming: List<LineDto>,
         serverDisconnectedAt: Long? = null,
         adoptDeath: Boolean = true,
+        animatedScroll: Boolean = false,
     ) {
         val seenSeq = lastSeq
         val next = ArrayList(lines)
@@ -2461,9 +2471,48 @@ class ImSessionManager(
         }
         noteRoomExits()
         commitVitals()
-        val updated = trimmed(applyingDisconnectSeparator(next, seenSeq, serverDisconnectedAt))
-        if (updated != lines) lines = updated
+        publishLines(trimmed(applyingDisconnectSeparator(next, seenSeq, serverDisconnectedAt)), animatedScroll)
         persistCursor()
+    }
+
+    /**
+     * iOS `publishLines`: one assignment, with the separator already in
+     * place. When a login or since batch brings a new disconnect separator
+     * (or new lines after one not yet revealed), the reveal is armed in the
+     * same update, so the transcript does not snap to the bottom first.
+     */
+    private fun publishLines(next: List<LineDto>, animatedScroll: Boolean) {
+        if (next == lines) return
+        val separatorId = if (animatedScroll) revealSeparatorId(lines, next) else null
+        if (separatorId != null && separatorId != current.resumeSeparatorId) {
+            ui { copy(lines = next, resumeSeparatorId = separatorId, pendingResumeReveal = true) }
+        } else {
+            lines = next
+        }
+    }
+
+    /**
+     * Separator that splits lines the reader had seen from lines this update
+     * added. One already revealed is returned too; [publishLines] skips it by
+     * id, so later catch-up does not replay the ease.
+     */
+    private fun revealSeparatorId(previous: List<LineDto>, next: List<LineDto>): String? {
+        val previousIds = previous.mapTo(HashSet(previous.size)) { it.id }
+        next.lastOrNull { it.isSeparator && it.id !in previousIds }?.let { return it.id }
+        val index = next.indexOfLast { it.isSeparator }
+        if (index < 0) return null
+        val addedAfter = (index + 1 until next.size).any { next[it].isServerLine && next[it].id !in previousIds }
+        return if (addedAfter) next[index].id else null
+    }
+
+    /** The transcript calls this once the ease to the bottom has finished (or was skipped). */
+    fun finishResumeReveal(separatorId: String) {
+        if (current.resumeSeparatorId != separatorId) return
+        if (current.pendingResumeReveal) ui { copy(pendingResumeReveal = false) }
+    }
+
+    private fun cancelResumeReveal() {
+        if (current.pendingResumeReveal) ui { copy(pendingResumeReveal = false) }
     }
 
     private fun shouldShow(line: LineDto): Boolean = !line.text.contains("Do you want text color")
