@@ -1,17 +1,15 @@
 package net.nilgiri.imclient.data.game
 
+import net.nilgiri.imclient.ui.terminal.CommunicationLine
+
 /**
  * Outgoing speech and channel commands, by the first typed word (or the
  * `'` / `:` shortcut). Port of iOS `CommunicationCommand`: these do not
  * replace the grey last command.
  */
 object CommunicationCommand {
-    private val lineKinds = setOf(
-        "say", "says", "ask", "asks", "exclaim", "exclaims", "question", "questions",
-        "gossip", "gossips", "wizard", "wiz", "wiznet", "wizards", "wiznets",
-        "shout", "shouts", "tell", "tells", "whisper", "whispers", "yell", "yells",
-        "murmur", "murmurs", "pray", "prays",
-    )
+    /** Channel names that already mark a display line as communication. */
+    private val lineKinds = CommunicationLine.kinds
 
     private val verbs: Set<String> =
         lineKinds + setOf("reply", "chat", "auction", "grats", "ooc", "gtell", "gsay", "emote")

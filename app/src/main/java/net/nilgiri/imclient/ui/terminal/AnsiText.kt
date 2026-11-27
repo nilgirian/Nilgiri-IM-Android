@@ -9,6 +9,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -29,8 +30,9 @@ fun ansiAnnotatedString(
     columns: Int,
     initial: AnsiState = AnsiState.Initial,
     matrix: Boolean = false,
+    wrap: Ansi.Wrap = Ansi.Wrap.Columns,
 ): AnnotatedString {
-    val runs = Ansi.runs(normalizeLineBreaks(raw), columns, initial)
+    val runs = Ansi.runs(normalizeLineBreaks(raw), columns, initial, wrap)
     return buildAnnotatedString {
         for (run in runs) {
             val link = run.link
@@ -57,6 +59,14 @@ fun ansiAnnotatedString(
     }
 }
 
+/**
+ * Text style for MUD rows. The font's own line height, like the iOS
+ * monospaced face with no paragraph spacing, so rows and ASCII art sit
+ * tight. Without it a row inherits the theme's `bodyLarge` (24 sp line
+ * height), which double- or triple-spaces an 8 sp phone transcript.
+ */
+val TerminalLineStyle: TextStyle = TextStyle(lineHeight = TextUnit.Unspecified)
+
 /** CRLF becomes LF and a lone CR (prompt redraw) is dropped, so rows do not double-space. */
 fun normalizeLineBreaks(raw: String): String {
     if (raw.indexOf('\r') < 0) return raw
@@ -81,6 +91,7 @@ fun TerminalText(
         color = Color(MatrixShade.display(Ansi.INK, matrix)),
         fontFamily = TerminalFont,
         fontSize = fontSize,
+        style = TerminalLineStyle,
         softWrap = true,
         modifier = modifier,
     )

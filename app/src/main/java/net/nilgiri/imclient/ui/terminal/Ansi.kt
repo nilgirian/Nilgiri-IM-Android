@@ -33,6 +33,20 @@ data class AnsiRun(
  *   line, so an inserted column break never splits a URL target.
  */
 object Ansi {
+    /** Column breaks inserted for display (iOS `Ansi.Wrap`). The MUD string is not rewritten. */
+    enum class Wrap {
+        /** Break at the column, including inside a word. */
+        Columns,
+
+        /**
+         * Say, gossip, and the other communication lines, portrait or
+         * landscape. A word of fewer than 13 letters that would cross the
+         * column moves onto the next line whole, and every line after the
+         * first is indented two spaces.
+         */
+        Communication,
+    }
+
     /** Terminal ink, iOS `Color(white: 0.78)`. Also the colour after ESC[0m / ESC[m. */
     val INK: Int = gray(0.78f)
 
@@ -86,8 +100,16 @@ object Ansi {
      * Display runs for one raw line. ANSI is not shown, and a column-cap
      * newline is in the run text but not in a link.
      */
-    fun runs(raw: String, columns: Int, initial: AnsiState = AnsiState.Initial): List<AnsiRun> {
-        val laid = layoutColumns(raw, columns)
+    fun runs(
+        raw: String,
+        columns: Int,
+        initial: AnsiState = AnsiState.Initial,
+        wrap: Wrap = Wrap.Columns,
+    ): List<AnsiRun> {
+        val laid = when (wrap) {
+            Wrap.Columns -> layoutColumns(raw, columns)
+            Wrap.Communication -> layoutCommunication(raw, columns)
+        }
         val spans = linkSpans(raw)
         val wrapped = laid.text
         val produced = ArrayList<AnsiRun>()
@@ -270,6 +292,136 @@ object Ansi {
             index++
         }
         return Laid(out.toString(), wrapBreaks ?: emptySet())
+    }
+
+    /**
+     * Communication lines, port of iOS `layoutCommunication`. A word is the
+     * visible columns up to the next space, tab, or newline; ANSI is copied
+     * and takes no column. A word shorter than 13 columns is moved whole when
+     * it would cross the column and still fits on a continuation line (two
+     * spaces shorter). A longer word still breaks at the column. Lines after
+     * the first start with two spaces. Inserted newlines and those spaces are
+     * the only characters added (both listed in `wrapBreaks`).
+     */
+    private fun layoutCommunication(raw: String, columns: Int): Laid {
+        val width = columns.coerceAtLeast(1)
+        val indent = minOf(2, width - 1)
+        val shortWord = 13
+        val out = StringBuilder(raw.length + raw.length / width * 3 + 1)
+        val wrapBreaks = HashSet<Int>()
+        var col = 0
+        var indentPending = false
+        var lineHasContent = false
+        var atWordBoundary = true
+        var index = 0
+
+        fun push(character: Char, synthetic: Boolean = false) {
+            if (synthetic) wrapBreaks.add(out.length)
+            out.append(character)
+        }
+
+        fun breakForWrap() {
+            push('\n', synthetic = true)
+            col = 0
+            indentPending = indent > 0
+            lineHasContent = false
+        }
+
+        fun flushIndent() {
+            if (!indentPending) return
+            indentPending = false
+            repeat(indent) {
+                push(' ', synthetic = true)
+                col++
+            }
+        }
+
+        fun nextVisible(start: Int): Char? {
+            var cursor = start
+            while (cursor < raw.length) {
+                val csi = readCsi(raw, cursor)
+                if (csi != null) {
+                    cursor = csi.end
+                    continue
+                }
+                return raw[cursor]
+            }
+            return null
+        }
+
+        fun visibleWordLength(start: Int): Int {
+            var cursor = start
+            var count = 0
+            while (cursor < raw.length) {
+                val csi = readCsi(raw, cursor)
+                if (csi != null) {
+                    cursor = csi.end
+                    continue
+                }
+                val character = raw[cursor]
+                if (character == '\n' || character == ' ' || character == '\t') break
+                count++
+                cursor++
+            }
+            return count
+        }
+
+        while (index < raw.length) {
+            if (raw[index] == '\n') {
+                push('\n')
+                col = 0
+                indentPending = indent > 0
+                lineHasContent = false
+                atWordBoundary = true
+                index++
+                continue
+            }
+            val csi = readCsi(raw, index)
+            if (csi != null) {
+                while (index < csi.end) {
+                    push(raw[index])
+                    index++
+                }
+                continue
+            }
+
+            val character = raw[index]
+            val whitespace = character == ' ' || character == '\t'
+            if (!whitespace && atWordBoundary && lineHasContent) {
+                val length = visibleWordLength(index)
+                val remaining = width - col
+                if (length in 1 until shortWord && length > remaining && length <= width - indent) {
+                    breakForWrap()
+                }
+            }
+
+            // A separator on the column stays at the end of this line (after
+            // the indent it would show as a third space). It only moves aside
+            // when more visible text follows.
+            if (col == width && whitespace) {
+                var cursor = index
+                while (cursor < raw.length && (raw[cursor] == ' ' || raw[cursor] == '\t')) cursor++
+                val next = nextVisible(cursor)
+                val more = next != null && next != '\n'
+                while (index < cursor) {
+                    push(raw[index])
+                    index++
+                }
+                atWordBoundary = true
+                lineHasContent = true
+                if (more) breakForWrap()
+                continue
+            }
+
+            if (col == width) breakForWrap()
+            flushIndent()
+            push(character)
+            col++
+            lineHasContent = true
+            atWordBoundary = whitespace
+            index++
+        }
+        return Laid(out.toString(), wrapBreaks)
     }
 
     // ---- Links -----------------------------------------------------------

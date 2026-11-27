@@ -101,9 +101,12 @@ import net.nilgiri.imclient.ui.actions.ActionMenuStore
 import net.nilgiri.imclient.ui.actions.ActionShortcut
 import net.nilgiri.imclient.ui.components.RevealablePasswordField
 import net.nilgiri.imclient.ui.terminal.Ansi
+import net.nilgiri.imclient.ui.terminal.CommunicationLine
+import net.nilgiri.imclient.ui.terminal.TerminalLineStyle
 import net.nilgiri.imclient.ui.terminal.TranscriptRenderer
 import net.nilgiri.imclient.ui.terminal.TranscriptRow
 import net.nilgiri.imclient.ui.terminal.TranscriptWord
+import net.nilgiri.imclient.ui.terminal.transcriptColumns
 import net.nilgiri.imclient.ui.theme.ChromeBar
 import net.nilgiri.imclient.ui.theme.LocalMatrixMode
 import net.nilgiri.imclient.ui.theme.MatrixShade
@@ -452,7 +455,22 @@ private fun Transcript(
         // Seqs are per session, so a new character gets a fresh colour cache.
         // Matrix Mode repaints every row, so it also starts a fresh cache.
         val renderer = remember(state.character, matrix) { TranscriptRenderer(matrix) }
-        val rows = remember(renderer, state.lines) { renderer.render(state.lines, TRANSCRIPT_COLUMNS) }
+        // Port of iOS `enlargeCommunication`: on a portrait phone, speech and
+        // channel lines are 4 points larger and re-wrapped to the columns
+        // that face fits. Tablets (600 dp and up) and landscape keep one size.
+        val configuration = LocalConfiguration.current
+        val enlargeCommunication = configuration.smallestScreenWidthDp in 1 until 600 &&
+            configuration.screenHeightDp >= configuration.screenWidthDp
+        val communicationDp = fontDp + CommunicationLine.PORTRAIT_BOOST
+        val communicationFontSize: TextUnit = with(density) { communicationDp.dp.toSp() }
+        val communicationColumns = if (enlargeCommunication) {
+            transcriptColumns(communicationDp, maxWidth.value)
+        } else {
+            TRANSCRIPT_COLUMNS
+        }
+        val rows = remember(renderer, state.lines, enlargeCommunication, communicationColumns) {
+            renderer.render(state.lines, TRANSCRIPT_COLUMNS, enlargeCommunication, communicationColumns)
+        }
 
         // A fresh list, pin and count per character, so a switch (or the
         // first login) always opens on that character's newest line.
@@ -583,7 +601,7 @@ private fun Transcript(
                     when (row) {
                         is TranscriptRow.Mud -> MudRow(
                             row = row,
-                            fontSize = fontSize,
+                            fontSize = if (row.enlarged) communicationFontSize else fontSize,
                             matrix = matrix,
                             hilite = hilite?.takeIf { it.rowKey == row.key },
                             onWordTap = { hit, top, bottom ->
@@ -687,6 +705,7 @@ private fun MudRow(
         color = Color(MatrixShade.display(Ansi.INK, matrix)),
         fontFamily = TerminalFont,
         fontSize = fontSize,
+        style = TerminalLineStyle,
         softWrap = true,
         onTextLayout = { layout = it },
         modifier = Modifier
