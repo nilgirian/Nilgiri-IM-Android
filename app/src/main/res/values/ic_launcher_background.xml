@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Average parchment edge of nilgiri_logo, so launcher masks never show a seam. -->
+    <color name="ic_launcher_background">#C4B9A3</color>
+</resources>
