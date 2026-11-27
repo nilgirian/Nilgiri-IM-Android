@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -119,7 +120,7 @@ private data class HeldDrag(
  * Right-edge card, port of iOS `ActionSlotsDrawer` with PR #184. Actions
  * (up to 30) above, the Hot Buttons well (up to 6) below.
  *
- * - Tap a row: send it (`;` splits as typed) and close the card. A blank row opens its editor instead.
+ * - Tap a row: send it whole, plus the hilited log word, and close the card. A blank row opens its editor instead.
  * - Double tap: edit the words and the colour in place; the trash deletes.
  * - Hold and drag an action: up/down reorders, right past 64 dp deletes,
  *   down past the list moves it into Hot Buttons.
@@ -135,6 +136,7 @@ fun ActionSlotsDrawer(
     state: EdgeDrawerState,
     menu: ActionMenuStore,
     showActionHelp: Boolean,
+    hilitedWord: String?,
     onOpenChange: (Boolean) -> Unit,
     onSend: (String) -> Unit,
 ) {
@@ -175,7 +177,8 @@ fun ActionSlotsDrawer(
 
     /** Single tap: send and close. Blank text has nothing to send, so it opens the editor. */
     fun activate(text: String, edit: () -> Unit) {
-        val command = ActionShortcut.command(text) ?: return edit()
+        // The joined command already carries the hilited word (iOS `activate`).
+        val command = ActionShortcut.command(text, hilitedWord) ?: return edit()
         editingId = null
         editingIconId = null
         editingButtonId = null
@@ -428,6 +431,7 @@ fun ActionSlotsDrawer(
                                             )
                                             .semantics {
                                                 contentDescription = if (trimmed.isEmpty()) "Empty shortcut" else shortcut.text
+                                                stateDescription = shortcutHint(hilitedWord)
                                                 customActions = listOf(
                                                     CustomAccessibilityAction("Edit") { editShortcut(shortcut.id); true },
                                                     CustomAccessibilityAction("Delete") { deleteShortcut(shortcut.id); true },
@@ -482,6 +486,7 @@ fun ActionSlotsDrawer(
                                 editingText = editingButtonId == button.id,
                                 editingIcon = editingIconId == button.id,
                                 labelInk = labelInk,
+                                hint = hotButtonHint(hilitedWord),
                                 bringIntoView = imeUp,
                                 onTap = { activate(button.text) { editButton(button.id) } },
                                 onDoubleTap = { editButton(button.id) },
@@ -580,6 +585,7 @@ private fun HotButtonRow(
     editingText: Boolean,
     editingIcon: Boolean,
     labelInk: Color,
+    hint: String,
     bringIntoView: Boolean,
     onTap: () -> Unit,
     onDoubleTap: () -> Unit,
@@ -613,6 +619,7 @@ private fun HotButtonRow(
             .semantics {
                 contentDescription = (if (trimmed.isEmpty()) "Empty hot button" else button.text) +
                     if (button.icon.isEmpty()) ", no icon" else ", icon ${button.icon}"
+                stateDescription = hint
                 customActions = accessibilityActions
             },
     ) {
@@ -822,6 +829,8 @@ private fun IconEditor(icon: String, onIcon: (String) -> Unit, onCommit: () -> U
 @Composable
 fun HotButtonStack(
     buttons: List<HotButton>,
+    /** Hilited log word, spoken with each plate's action (iOS `target`). */
+    target: String?,
     hideLabels: Boolean,
     onSend: (HotButton) -> Unit,
     modifier: Modifier = Modifier,
@@ -854,7 +863,7 @@ fun HotButtonStack(
             buttons.forEach { button ->
                 val isLit = lit.containsKey(button.id)
                 val shape = RoundedCornerShape(8.dp)
-                val command = ActionShortcut.command(button.text)
+                val command = ActionShortcut.command(button.text, target)
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -896,5 +905,21 @@ fun HotButtonStack(
                 }
             }
         }
+    }
+}
+
+/** Spoken after an action row, port of iOS `shortcutHint`. */
+private fun shortcutHint(hilitedWord: String?): String {
+    val name = hilitedWord?.trim().orEmpty()
+    return if (name.isEmpty()) "Sends this shortcut" else "Sends this shortcut followed by $name"
+}
+
+/** Spoken after a hot button row in the card, port of iOS `hotButtonHint`. */
+private fun hotButtonHint(hilitedWord: String?): String {
+    val name = hilitedWord?.trim().orEmpty()
+    return if (name.isEmpty()) {
+        "Sends this hot button. Drag out of hot buttons to move it back to actions"
+    } else {
+        "Sends this hot button followed by $name. Drag out of hot buttons to move it back to actions"
     }
 }

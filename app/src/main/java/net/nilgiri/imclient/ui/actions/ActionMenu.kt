@@ -52,8 +52,10 @@ data class ActionShortcut(
 ) {
     companion object {
         /**
-         * Tap command: the trimmed text. Empty text is not a command. (iOS
-         * appends a hilited log word here; word hiliting is not ported yet.)
+         * Tap command (iOS `ActionShortcut.command`): the trimmed text, plus
+         * one space and the hilited log word when there is one. Empty text
+         * is not a command. The stored text is not edited, and the word is
+         * trimmed the same way.
          */
         fun command(text: String, target: String? = null): String? {
             val body = text.trim()

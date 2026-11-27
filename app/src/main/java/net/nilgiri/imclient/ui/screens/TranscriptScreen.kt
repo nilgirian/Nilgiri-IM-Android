@@ -3,14 +3,16 @@ package net.nilgiri.imclient.ui.screens
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,32 +51,39 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -95,6 +104,7 @@ import net.nilgiri.imclient.ui.components.RevealablePasswordField
 import net.nilgiri.imclient.ui.terminal.Ansi
 import net.nilgiri.imclient.ui.terminal.TranscriptRenderer
 import net.nilgiri.imclient.ui.terminal.TranscriptRow
+import net.nilgiri.imclient.ui.terminal.TranscriptWord
 import net.nilgiri.imclient.ui.theme.ChromeBar
 import net.nilgiri.imclient.ui.theme.LocalMatrixMode
 import net.nilgiri.imclient.ui.theme.MatrixShade
@@ -105,6 +115,7 @@ import net.nilgiri.imclient.ui.theme.PanelButton
 import net.nilgiri.imclient.ui.theme.TerminalFont
 import net.nilgiri.imclient.ui.theme.TerminalInk
 import net.nilgiri.imclient.ui.theme.matrix
+import kotlin.math.abs
 
 /** Transcript width in terminal columns, as on iOS. */
 private const val TRANSCRIPT_COLUMNS = 80
@@ -171,10 +182,18 @@ fun TranscriptScreen(
         }
     }
 
-    // Hot buttons and actions post like a typed line (`;` splits), without
-    // touching the history or the grey last command. Not on the welcome menu.
+    // The word hilited in the log (iOS `hilitedWord`). One per character on
+    // screen: a switch, or leaving the play screen, drops it. Sending an
+    // action or a hot button keeps it.
+    var hilite by remember(state.character) { mutableStateOf<WordHilite?>(null) }
+    val hilitedWord = hilite?.word
+
+    // Hot buttons and actions post their text whole (iOS `sendDirection`):
+    // no `;` splitting, and the history and the grey last command stay as
+    // they were. Not on the welcome menu.
     val sendShortcut: (String) -> Unit = { text ->
-        if (!state.atMenu) session.submitCommand(text, recordHistory = false)
+        val command = text.trim()
+        if (!state.atMenu && command.isNotEmpty()) session.sendDirect(command)
     }
 
     Box(
@@ -204,14 +223,20 @@ fun TranscriptScreen(
                     // left for Action Slots; scrolling and taps win first.
                     .transcriptSwipe(start = keyboardDrawer, end = actionDrawer),
             ) {
-                Transcript(state = state, modifier = Modifier.fillMaxSize())
+                Transcript(
+                    state = state,
+                    hilite = hilite,
+                    onHilite = { hilite = it },
+                    modifier = Modifier.fillMaxSize(),
+                )
                 if (!state.atMenu) {
                     // Packed to the bottom right of the log, a thumb's width
                     // off the bezel, above the compass row.
                     HotButtonStack(
                         buttons = menu.buttons,
+                        target = hilitedWord,
                         hideLabels = settings.hideHotButtonLabels,
-                        onSend = { button -> ActionShortcut.command(button.text)?.let(sendShortcut) },
+                        onSend = { button -> ActionShortcut.command(button.text, hilitedWord)?.let(sendShortcut) },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(top = 8.dp, end = 16.dp, bottom = 8.dp)
@@ -270,6 +295,7 @@ fun TranscriptScreen(
             state = actionDrawer,
             menu = menu,
             showActionHelp = settings.showActionHelp,
+            hilitedWord = hilitedWord,
             onOpenChange = {},
             onSend = sendShortcut,
         )
@@ -411,7 +437,12 @@ private fun SessionHeader(state: SessionUiState, onOpenPicker: () -> Unit) {
 }
 
 @Composable
-private fun Transcript(state: SessionUiState, modifier: Modifier = Modifier) {
+private fun Transcript(
+    state: SessionUiState,
+    hilite: WordHilite?,
+    onHilite: (WordHilite?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val density = LocalDensity.current
     val matrix = LocalMatrixMode.current
     BoxWithConstraints(modifier) {
@@ -473,6 +504,36 @@ private fun Transcript(state: SessionUiState, modifier: Modifier = Modifier) {
                     }
                 }
         }
+        // iOS `remapHilite`: new lines or a trim of other rows keep the word
+        // on its row; it moves to the nearest same word if that row was
+        // rebuilt, and drops once the row has left the buffer.
+        val currentHilite by rememberUpdatedState(hilite)
+        LaunchedEffect(rows) {
+            val anchor = currentHilite ?: return@LaunchedEffect
+            val text = (rows.firstOrNull { it.key == anchor.rowKey } as? TranscriptRow.Mud)?.text?.text
+            if (text == null) {
+                onHilite(null)
+                return@LaunchedEffect
+            }
+            if (anchor.end <= text.length && text.substring(anchor.start, anchor.end) == anchor.word) return@LaunchedEffect
+            val found = TranscriptWord.find(anchor.word, text, anchor.start)
+            onHilite(found?.let { anchor.copy(start = it.start, end = it.end) })
+        }
+        // iOS `clearHiliteIfOffscreen`: the word stays hilited until its
+        // glyphs leave the log's visible window (a scroll, or the keyboard
+        // covering it); still being in the buffer is not enough.
+        LaunchedEffect(listState) {
+            snapshotFlow {
+                val anchor = currentHilite ?: return@snapshotFlow true
+                val info = listState.layoutInfo
+                if (info.visibleItemsInfo.isEmpty()) return@snapshotFlow true
+                val item = info.visibleItemsInfo.firstOrNull { it.key == anchor.rowKey } ?: return@snapshotFlow false
+                val top = item.offset + anchor.top
+                val bottom = item.offset + anchor.bottom
+                bottom - 1f > info.viewportStartOffset && top + 1f < info.viewportEndOffset
+            }.collect { visible -> if (!visible) onHilite(null) }
+        }
+
         val lastKey = rows.lastOrNull()?.key
         LaunchedEffect(listState, lastKey) {
             if (rows.isEmpty()) return@LaunchedEffect
@@ -491,13 +552,22 @@ private fun Transcript(state: SessionUiState, modifier: Modifier = Modifier) {
             ) {
                 items(rows, key = { it.key }, contentType = { it::class }) { row ->
                     when (row) {
-                        is TranscriptRow.Mud -> Text(
-                            text = row.text,
-                            color = Color(MatrixShade.display(Ansi.INK, matrix)),
-                            fontFamily = TerminalFont,
+                        is TranscriptRow.Mud -> MudRow(
+                            row = row,
                             fontSize = fontSize,
-                            softWrap = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            matrix = matrix,
+                            hilite = hilite?.takeIf { it.rowKey == row.key },
+                            onWordTap = { hit, top, bottom ->
+                                val current = hilite
+                                // The same word again clears it; another word moves it.
+                                if (current != null && current.rowKey == row.key &&
+                                    current.start == hit.start && current.end == hit.end
+                                ) {
+                                    onHilite(null)
+                                } else {
+                                    onHilite(WordHilite(row.key, hit.word, hit.start, hit.end, top, bottom))
+                                }
+                            },
                         )
                         is TranscriptRow.Separator -> SeparatorRow(row.stamp)
                     }
@@ -536,6 +606,128 @@ private fun Transcript(state: SessionUiState, modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+}
+
+/**
+ * One hilited word, port of iOS `WordHilite`: tied to its row by key and
+ * offset, so a cap trim or new lines keep it. [top] / [bottom] are the
+ * word's glyph box inside the row, for the off-screen check.
+ */
+@Immutable
+private data class WordHilite(
+    val rowKey: String,
+    val word: String,
+    val start: Int,
+    val end: Int,
+    val top: Float,
+    val bottom: Float,
+)
+
+/** iOS `hiliteFill`: a yellow wash behind the glyphs (green in Matrix Mode). */
+private val HiliteFill = Color(red = 0.98f, green = 0.80f, blue = 0.22f, alpha = 0.45f)
+
+/**
+ * One MUD line. A quick tap on a word hilites it: the wash is painted
+ * behind the glyphs and the line itself is not edited.
+ */
+@Composable
+private fun MudRow(
+    row: TranscriptRow.Mud,
+    fontSize: TextUnit,
+    matrix: Boolean,
+    hilite: WordHilite?,
+    onWordTap: (TranscriptWord.Hit, Float, Float) -> Unit,
+) {
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val wash = MatrixShade.display(HiliteFill, matrix)
+    val density = LocalDensity.current
+    val slopX = with(density) { 2.dp.toPx() }
+    val slopY = with(density) { 3.dp.toPx() }
+    val currentOnWordTap by rememberUpdatedState(onWordTap)
+    Text(
+        text = row.text,
+        color = Color(MatrixShade.display(Ansi.INK, matrix)),
+        fontFamily = TerminalFont,
+        fontSize = fontSize,
+        softWrap = true,
+        onTextLayout = { layout = it },
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val result = layout ?: return@drawBehind
+                val word = hilite ?: return@drawBehind
+                val length = result.layoutInput.text.length
+                if (word.start < 0 || word.end > length || word.start >= word.end) return@drawBehind
+                val first = result.getLineForOffset(word.start)
+                val last = result.getLineForOffset(word.end - 1)
+                for (line in first..last) {
+                    val from = maxOf(word.start, result.getLineStart(line))
+                    val to = minOf(word.end, result.getLineEnd(line))
+                    if (from >= to) continue
+                    val left = result.getHorizontalPosition(from, usePrimaryDirection = true)
+                    val right = result.getHorizontalPosition(to, usePrimaryDirection = true)
+                    val top = result.getLineTop(line) + 0.5f
+                    val bottom = result.getLineBottom(line) - 0.5f
+                    if (right - left <= 0.5f || bottom - top <= 0.5f) continue
+                    drawRoundRect(
+                        color = wash,
+                        topLeft = Offset(minOf(left, right), top),
+                        size = Size(abs(right - left), bottom - top),
+                        cornerRadius = CornerRadius(2.dp.toPx()),
+                    )
+                }
+            }
+            .quickTap { position ->
+                val result = layout ?: return@quickTap
+                val text = result.layoutInput.text.text
+                if (text.isEmpty()) return@quickTap
+                // The glyph under the finger, with the iOS slop; a tap on a
+                // gap or past the end of the line hits nothing.
+                val caret = result.getOffsetForPosition(position)
+                val index = listOf(caret, caret - 1).firstOrNull { i ->
+                    i in text.indices && result.getBoundingBox(i).let { box ->
+                        position.x >= box.left - slopX && position.x <= box.right + slopX &&
+                            position.y >= box.top - slopY && position.y <= box.bottom + slopY
+                    }
+                } ?: return@quickTap
+                val hit = TranscriptWord.span(text, index) ?: return@quickTap
+                val top = result.getLineTop(result.getLineForOffset(hit.start))
+                val bottom = result.getLineBottom(result.getLineForOffset(hit.end - 1))
+                currentOnWordTap(hit, top, bottom)
+            },
+    )
+}
+
+/**
+ * A quick tap that never takes the touch from anyone else (iOS: the word
+ * tap does not cancel touches and waits for the scroll pan to fail). It
+ * watches on the final pass and gives up once the finger travels past touch
+ * slop, the log scroll or the side-card swipe consumes the move, a second
+ * finger lands, or the press outlasts a long press (text selection). Links
+ * still open, and a link tap also hilites its word, as on iOS.
+ */
+private fun Modifier.quickTap(onTap: (Offset) -> Unit): Modifier = pointerInput(Unit) {
+    val slop = viewConfiguration.touchSlop
+    val longPress = viewConfiguration.longPressTimeoutMillis
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+        val released = withTimeoutOrNull(longPress) {
+            var outcome: Boolean? = null
+            while (outcome == null) {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                outcome = when {
+                    change == null || event.changes.size > 1 -> false
+                    !change.pressed -> true
+                    change.isConsumed -> false
+                    (change.position - down.position).getDistance() > slop -> false
+                    else -> null
+                }
+            }
+            outcome
+        }
+        if (released == true) onTap(down.position)
     }
 }
 
