@@ -34,6 +34,14 @@ enum class PlaySwitch(val base: String) {
     KeepLastCommand("im.keepLastCommand"),
     ShowActionHelp("im.showActionHelp"),
     MatrixMode("im.matrixMode"),
+    ;
+
+    /** `/prefs` settings key (imserver PR #204): the local key without `im.`. */
+    val wireKey: String get() = base.removePrefix("im.")
+
+    companion object {
+        fun fromWire(key: String): PlaySwitch? = entries.firstOrNull { it.wireKey == key }
+    }
 }
 
 /**
@@ -72,6 +80,24 @@ class CharacterPreferences(context: Context) {
             PlaySwitch.ShowActionHelp -> settings.copy(showActionHelp = value)
             PlaySwitch.MatrixMode -> settings.copy(matrixMode = value)
         }
+    }
+
+    /** Only the switches the player (or a synced device) set for [character]. */
+    fun stored(character: String?): Map<PlaySwitch, Boolean> {
+        val out = LinkedHashMap<PlaySwitch, Boolean>()
+        for (switch in PlaySwitch.entries) {
+            val key = SessionStore.scoped(switch.base, character)
+            if (prefs.contains(key)) out[switch] = prefs.getBoolean(key, false)
+        }
+        return out
+    }
+
+    /** Writes the switches the server document carries; keys it omits stay as they are. */
+    fun storeAll(character: String?, values: Map<PlaySwitch, Boolean>) {
+        if (values.isEmpty()) return
+        val editor = prefs.edit()
+        for ((switch, value) in values) editor.putBoolean(SessionStore.scoped(switch.base, character), value)
+        editor.apply()
     }
 
     private companion object {

@@ -31,7 +31,9 @@ captures/
 .cxx/
 *.keystore
 *.jks
+# Firebase config (FCM): per-developer, never committed
 google-services.json
+app/google-services.json
 keystore.properties
 
 # IntelliJ / Android Studio

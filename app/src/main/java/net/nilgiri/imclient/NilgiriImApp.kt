@@ -1,5 +1,10 @@
 package net.nilgiri.imclient
 
+import android.Manifest
+import android.content.Context
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -26,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import net.nilgiri.imclient.data.local.CharacterPreferences
 import net.nilgiri.imclient.data.local.PlaySwitch
+import net.nilgiri.imclient.push.PushNotifications
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.Screen
 import net.nilgiri.imclient.ui.screens.CharacterCreateScreen
@@ -60,10 +66,16 @@ fun NilgiriImApp(
     val named = state.character?.trim()?.takeIf { it.isNotEmpty() }
     val scope = named ?: lastScope[0]
     SideEffect { if (named != null) lastScope[0] = named }
-    var settings by remember(scope?.lowercase(), phone) { mutableStateOf(preferences.load(scope, phone)) }
+    // A server copy adopted for this character (iOS PR #189) reloads the switches.
+    val appliedPrefs by session.prefsSync.applied.collectAsStateWithLifecycle()
+    val appliedHere = appliedPrefs.serial.takeIf { appliedPrefs.characterKey == scope?.trim()?.lowercase() }
+    var settings by remember(scope?.lowercase(), phone, appliedHere) { mutableStateOf(preferences.load(scope, phone)) }
     val onSettingChange: (PlaySwitch, Boolean) -> Unit = { switch, value ->
         settings = preferences.set(scope, settings, switch, value)
+        session.prefsSync.noteSettingsEdited(scope)
     }
+
+    NotificationPermissionRequest(signedIn = state.signedIn)
 
     // Launch cover only (iOS PR #183): session restore already started in
     // MainActivity and is not gated on it. MainActivity passes true only on a
@@ -131,3 +143,25 @@ fun NilgiriImApp(
         }
     }
 }
+
+/**
+ * Asks for POST_NOTIFICATIONS (Android 13+) the first time someone is
+ * signed in, like iOS asking after login. Asked once per install: after a
+ * denial the app does not ask again; the system settings can turn it on.
+ */
+@Composable
+private fun NotificationPermissionRequest(signedIn: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(signedIn) {
+        if (!signedIn || !PushNotifications.needsPermission(context)) return@LaunchedEffect
+        val prefs = context.getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(PERMISSION_ASKED_KEY, false)) return@LaunchedEffect
+        prefs.edit().putBoolean(PERMISSION_ASKED_KEY, true).apply()
+        launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}
+
+private const val PERMISSION_PREFS = "net.nilgiri.imclient.push"
+private const val PERMISSION_ASKED_KEY = "im.notificationPermissionAsked"

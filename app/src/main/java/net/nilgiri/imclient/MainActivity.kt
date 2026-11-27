@@ -1,10 +1,12 @@
 package net.nilgiri.imclient
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
+import net.nilgiri.imclient.push.PushNotifications
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -15,6 +17,9 @@ class MainActivity : ComponentActivity() {
         val session = (application as NilgiriImApplication).sessionManager
         // Launch resume (GET /since, then unpark). Runs once per process.
         session.restoreOnLaunch()
+        // Opened from a push: OS-drawn FCM notifications put the data keys
+        // here as string extras, and ours carry the same ones.
+        if (savedInstanceState == null) openNotificationTarget(intent)
         // Splash only on a cold launch: the first activity of a fresh process,
         // and not a task the system restores after reclaiming the process
         // while the app sat in the background (savedInstanceState is set then).
@@ -27,5 +32,20 @@ class MainActivity : ComponentActivity() {
                 bars.isAppearanceLightNavigationBars = light
             }
         }
+    }
+
+    /** singleTask: a tap while the app is open arrives here. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openNotificationTarget(intent)
+    }
+
+    private fun openNotificationTarget(intent: Intent?) {
+        val character = intent?.getStringExtra(PushNotifications.EXTRA_CHARACTER)
+        if (character.isNullOrBlank()) return
+        // Consumed: a later recreation must not switch again.
+        intent?.removeExtra(PushNotifications.EXTRA_CHARACTER)
+        (application as NilgiriImApplication).sessionManager.openFromNotification(character)
     }
 }

@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import net.nilgiri.imclient.push.PushNotifications
+import net.nilgiri.imclient.push.PushRegistration
 import net.nilgiri.imclient.session.ImSessionManager
 
 /**
@@ -37,6 +39,10 @@ class NilgiriImApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        PushNotifications.createChannel(this)
+        // FCM token (no-op without google-services.json). Bound to every held
+        // character once signed in; login also carries it.
+        PushRegistration.fetch(this) { token -> sessionManager.onPushToken(token) }
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {

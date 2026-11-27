@@ -7,6 +7,15 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// FCM push needs a Firebase config. Drop google-services.json (gitignored)
+// into app/ to enable it; without the file the plugin is skipped, Firebase is
+// never initialised, and the app builds and runs with push off.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+} else {
+    logger.lifecycle("app/google-services.json missing: building without FCM push.")
+}
+
 // Release signing comes from a gitignored keystore.properties at the repo
 // root (copy keystore.properties.example). Without it, or with a blank value
 // or a missing keystore file, assembleRelease builds an unsigned APK and
@@ -96,4 +105,8 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+
+    // FCM push. Safe without google-services.json: every call is guarded.
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
 }

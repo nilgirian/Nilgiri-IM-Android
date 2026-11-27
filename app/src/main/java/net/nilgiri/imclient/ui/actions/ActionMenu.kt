@@ -99,19 +99,112 @@ private data class ShortcutRecord(val text: String, val color: String? = null)
 private data class ButtonRecord(val text: String, val icon: String = "", val color: String? = null)
 
 /**
+ * Saved lists and sync stamps for every character, shared by the on-screen
+ * [ActionMenuStore] and [net.nilgiri.imclient.data.sync.PrefsSync]. Keys are
+ * the iOS ones scoped with `.<lowercased name>`:
+ *
+ *  - `im.actionShortcuts` / `im.hotButtons`: the two lists.
+ *  - `im.prefsUpdatedAt`: ms of the last local change to lists or switches
+ *    (iOS `CharacterPrefsSync` stamp). 0 means never stamped.
+ *  - `im.prefsSeeded`: the lists are still the untouched factory seed, so
+ *    they are never uploaded (iOS PR #189: fresh-install defaults stay local).
+ */
+class ActionListStorage(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+
+    /** Null when neither list was ever saved for [name]. */
+    fun read(name: String?): Pair<List<HotButton>, List<ActionShortcut>>? {
+        val storedShortcuts = prefs.getString(key(SHORTCUTS_KEY, name), null)
+        val storedButtons = prefs.getString(key(BUTTONS_KEY, name), null)
+        if (storedShortcuts == null && storedButtons == null) return null
+        return decodeButtons(storedButtons) to decodeShortcuts(storedShortcuts)
+    }
+
+    fun writeShortcuts(name: String?, shortcuts: List<ActionShortcut>) {
+        val records = shortcuts.map { ShortcutRecord(it.text, it.color.id) }
+        prefs.edit().putString(key(SHORTCUTS_KEY, name), json.encodeToString(ListSerializer(ShortcutRecord.serializer()), records)).apply()
+    }
+
+    fun writeButtons(name: String?, buttons: List<HotButton>) {
+        val records = buttons.map { ButtonRecord(it.text, HotButton.clampedIcon(it.icon), it.color.id) }
+        prefs.edit().putString(key(BUTTONS_KEY, name), json.encodeToString(ListSerializer(ButtonRecord.serializer()), records)).apply()
+    }
+
+    /**
+     * Whether the lists are still the factory seed. A character saved before
+     * sync existed has no flag: lists equal to the seed count as seeded.
+     */
+    fun isSeeded(name: String?): Boolean {
+        val flag = key(SEEDED_KEY, name)
+        if (prefs.contains(flag)) return prefs.getBoolean(flag, true)
+        val stored = read(name) ?: return true
+        val seed = ActionMenuStore.normalized(ActionMenuStore.seedButtons(), ActionMenuStore.seedShortcuts())
+        return sameLists(stored, seed)
+    }
+
+    fun setSeeded(name: String?, seeded: Boolean) {
+        prefs.edit().putBoolean(key(SEEDED_KEY, name), seeded).apply()
+    }
+
+    fun updatedAtMs(name: String?): Long = prefs.getLong(key(UPDATED_AT_KEY, name), 0L)
+
+    fun setUpdatedAtMs(name: String?, ms: Long) {
+        prefs.edit().putLong(key(UPDATED_AT_KEY, name), ms).apply()
+    }
+
+    private fun key(base: String, name: String?) = SessionStore.scoped(base, name)
+
+    /** A present key that does not decode stays empty; the seed is not written over it. */
+    private fun decodeShortcuts(stored: String?): List<ActionShortcut> =
+        stored?.let { runCatching { json.decodeFromString(ListSerializer(ShortcutRecord.serializer()), it) }.getOrNull() }
+            .orEmpty()
+            .take(ActionMenuStore.SHORTCUT_LIMIT)
+            .map { ActionShortcut(it.text, ShortcutColor.decode(it.color)) }
+
+    private fun decodeButtons(stored: String?): List<HotButton> =
+        stored?.let { runCatching { json.decodeFromString(ListSerializer(ButtonRecord.serializer()), it) }.getOrNull() }
+            .orEmpty()
+            .map { HotButton(it.text, HotButton.clampedIcon(it.icon), ShortcutColor.decode(it.color)) }
+
+    companion object {
+        private const val PREFS_FILE = "net.nilgiri.imclient.actions"
+        private const val SHORTCUTS_KEY = "im.actionShortcuts"
+        private const val BUTTONS_KEY = "im.hotButtons"
+        private const val SEEDED_KEY = "im.prefsSeeded"
+        private const val UPDATED_AT_KEY = "im.prefsUpdatedAt"
+        private val json = Json { ignoreUnknownKeys = true }
+
+        /** Same words, glyphs and tints in the same order; ids are ignored. */
+        fun sameLists(
+            a: Pair<List<HotButton>, List<ActionShortcut>>,
+            b: Pair<List<HotButton>, List<ActionShortcut>>,
+        ): Boolean =
+            a.first.map { Triple(it.text, it.icon, it.color) } == b.first.map { Triple(it.text, it.icon, it.color) } &&
+                a.second.map { it.text to it.color } == b.second.map { it.text to it.color }
+    }
+}
+
+/**
  * Actions and hot buttons for the character on screen, port of iOS
  * `ActionMenuStore`. An action text lives in one list only: every change
  * goes through [apply], which drops duplicate keys, caps Actions at 30 and
  * Hot Buttons at 6, and takes hot-button keys out of Actions. Saved per
  * character under the iOS keys `im.actionShortcuts.<name>` (`[{text,color}]`)
  * and `im.hotButtons.<name>` (`[{text,icon,color}]`). A character who has
- * never saved either list starts from the factory seed. iCloud sync has no
- * Android counterpart, so the lists stay on this device.
+ * never saved either list starts from the factory seed. Lists the player
+ * edits are stamped and handed to [onEdited], which uploads them through
+ * `/prefs` (iOS PR #189); the untouched seed is never uploaded.
  */
 @Stable
 class ActionMenuStore(context: Context) {
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+    private val storage = ActionListStorage(context)
+
+    /** Called with the character name after a player edit was saved and stamped. */
+    var onEdited: ((String) -> Unit)? = null
+
+    /** False while loading, so seeding and normalising never count as edits. */
+    private var tracksEdits = false
 
     var shortcuts by mutableStateOf<List<ActionShortcut>>(emptyList())
         private set
@@ -125,30 +218,38 @@ class ActionMenuStore(context: Context) {
 
     val canAdd: Boolean get() = shortcuts.size < SHORTCUT_LIMIT
 
-    /** Loads the lists of [name]. A blank name keeps whoever is loaded. */
-    fun reload(name: String?) {
+    /**
+     * Loads the lists of [name]. A blank name keeps whoever is loaded.
+     * [force] reads storage again for the same character, after sync adopted
+     * the server's lists.
+     */
+    fun reload(name: String?, force: Boolean = false) {
         val trimmed = name?.trim().orEmpty()
         if (trimmed.isEmpty()) return
         val key = trimmed.lowercase()
-        if (key == loadedFor) return
+        if (key == loadedFor && !force) return
+        if (key != loadedFor) rememberedIcons.clear()
         loadedFor = key
         character = trimmed
-        rememberedIcons.clear()
         loadLocal()
     }
 
     private fun loadLocal() {
-        val storedShortcuts = prefs.getString(key(SHORTCUTS_KEY), null)
-        val storedButtons = prefs.getString(key(BUTTONS_KEY), null)
+        tracksEdits = false
+        val stored = storage.read(character)
         shortcuts = emptyList()
         buttons = emptyList()
-        if (storedShortcuts == null && storedButtons == null) {
-            apply(HOT_SEED.map { HotButton(it.first, it.second) }, ACTION_SEED.map { ActionShortcut(it) })
+        if (stored == null) {
+            apply(seedButtons(), seedShortcuts())
+            storage.setSeeded(character, true)
         } else {
-            apply(decodeButtons(storedButtons), decodeShortcuts(storedShortcuts))
+            // Settles a character saved before sync existed (seed or not).
+            storage.setSeeded(character, storage.isSeeded(character))
+            apply(stored.first, stored.second)
         }
         saveShortcuts()
         saveButtons()
+        tracksEdits = true
     }
 
     /** A blank row at the end of Actions. Null when full, or when a blank row already exists. */
@@ -289,60 +390,66 @@ class ActionMenuStore(context: Context) {
      * keep at most thirty. Stored text is never edited.
      */
     private fun apply(proposedButtons: List<HotButton>, proposedShortcuts: List<ActionShortcut>) {
-        val seenButtons = HashSet<String>()
-        val nextButtons = proposedButtons.filter { seenButtons.add(matchKey(it.text)) }.take(HOT_LIMIT)
-        val hotKeys = nextButtons.mapTo(HashSet()) { matchKey(it.text) }
-        val seen = HashSet<String>()
-        val nextShortcuts = proposedShortcuts
-            .filter { val key = matchKey(it.text); key !in hotKeys && seen.add(key) }
-            .take(SHORTCUT_LIMIT)
+        val (nextButtons, nextShortcuts) = normalized(proposedButtons, proposedShortcuts)
+        var changed = false
         if (nextButtons != buttons) {
             buttons = nextButtons
             saveButtons()
+            changed = true
         }
         if (nextShortcuts != shortcuts) {
             shortcuts = nextShortcuts
             saveShortcuts()
+            changed = true
+        }
+        val who = character
+        if (changed && tracksEdits && loadedFor != null && who != null) {
+            storage.setSeeded(who, false)
+            storage.setUpdatedAtMs(who, System.currentTimeMillis())
+            onEdited?.invoke(who)
         }
     }
 
-    private fun key(base: String) = SessionStore.scoped(base, character)
-
     private fun saveShortcuts() {
         if (loadedFor == null) return
-        val records = shortcuts.map { ShortcutRecord(it.text, it.color.id) }
-        prefs.edit().putString(key(SHORTCUTS_KEY), json.encodeToString(ListSerializer(ShortcutRecord.serializer()), records)).apply()
+        storage.writeShortcuts(character, shortcuts)
     }
 
     private fun saveButtons() {
         if (loadedFor == null) return
-        val records = buttons.map { ButtonRecord(it.text, HotButton.clampedIcon(it.icon), it.color.id) }
-        prefs.edit().putString(key(BUTTONS_KEY), json.encodeToString(ListSerializer(ButtonRecord.serializer()), records)).apply()
+        storage.writeButtons(character, buttons)
     }
-
-    /** A present key that does not decode stays empty; the seed is not written over it. */
-    private fun decodeShortcuts(stored: String?): List<ActionShortcut> =
-        stored?.let { runCatching { json.decodeFromString(ListSerializer(ShortcutRecord.serializer()), it) }.getOrNull() }
-            .orEmpty()
-            .take(SHORTCUT_LIMIT)
-            .map { ActionShortcut(it.text, ShortcutColor.decode(it.color)) }
-
-    private fun decodeButtons(stored: String?): List<HotButton> =
-        stored?.let { runCatching { json.decodeFromString(ListSerializer(ButtonRecord.serializer()), it) }.getOrNull() }
-            .orEmpty()
-            .map { HotButton(it.text, HotButton.clampedIcon(it.icon), ShortcutColor.decode(it.color)) }
 
     companion object {
         const val SHORTCUT_LIMIT = 30
         const val HOT_LIMIT = 6
-        private const val PREFS_FILE = "net.nilgiri.imclient.actions"
-        private const val SHORTCUTS_KEY = "im.actionShortcuts"
-        private const val BUTTONS_KEY = "im.hotButtons"
-        private val json = Json { ignoreUnknownKeys = true }
 
         /** Used only when neither list has ever been saved for this character. */
         private val ACTION_SEED = listOf("get all from corpse", "inventory", "drink water", "eat bread", "yibble")
         private val HOT_SEED = listOf("smile" to "S", "hit" to "H", "look" to "L", "flee" to "F")
+
+        fun seedButtons(): List<HotButton> = HOT_SEED.map { HotButton(it.first, it.second) }
+
+        fun seedShortcuts(): List<ActionShortcut> = ACTION_SEED.map { ActionShortcut(it) }
+
+        /**
+         * The one-list rule. Hot buttons keep the first of each key, at most
+         * six. Actions lose any hot-button key, then their own duplicates,
+         * and keep at most thirty. Stored text is never edited.
+         */
+        fun normalized(
+            proposedButtons: List<HotButton>,
+            proposedShortcuts: List<ActionShortcut>,
+        ): Pair<List<HotButton>, List<ActionShortcut>> {
+            val seenButtons = HashSet<String>()
+            val nextButtons = proposedButtons.filter { seenButtons.add(matchKey(it.text)) }.take(HOT_LIMIT)
+            val hotKeys = nextButtons.mapTo(HashSet()) { matchKey(it.text) }
+            val seen = HashSet<String>()
+            val nextShortcuts = proposedShortcuts
+                .filter { val key = matchKey(it.text); key !in hotKeys && seen.add(key) }
+                .take(SHORTCUT_LIMIT)
+            return nextButtons to nextShortcuts
+        }
 
         fun matchKey(text: String): String = text.trim()
 

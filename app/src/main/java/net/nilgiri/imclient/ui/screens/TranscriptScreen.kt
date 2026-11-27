@@ -59,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +101,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -172,7 +174,14 @@ fun TranscriptScreen(
     }
     val context = LocalContext.current
     val menu = remember { ActionMenuStore(context) }
+    // Edits upload through /prefs; a newer server copy reloads the lists (iOS PR #189).
+    SideEffect { menu.onEdited = session.prefsSync::noteListsEdited }
     LaunchedEffect(state.character) { menu.reload(state.character) }
+    val appliedPrefs by session.prefsSync.applied.collectAsStateWithLifecycle()
+    LaunchedEffect(appliedPrefs) {
+        val who = state.character?.trim().orEmpty()
+        if (who.isNotEmpty() && appliedPrefs.characterKey == who.lowercase()) menu.reload(who, force = true)
+    }
     val commandFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current

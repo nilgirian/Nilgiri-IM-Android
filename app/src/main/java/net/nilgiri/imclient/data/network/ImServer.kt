@@ -50,6 +50,7 @@ object ImServer {
         const val BADGE_RESET = "/badge/reset"
         const val ACTIVE = "/active"
         const val CHARACTERS = "/characters"
+        const val PREFS = "/prefs"
     }
 }
 

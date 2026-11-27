@@ -108,6 +108,14 @@ class ImApiClient(
     suspend fun characters(sessionId: String, token: String): HttpResult =
         execute(http, get(ImServer.sessionUrl(sessionId, ImServer.Paths.CHARACTERS), token))
 
+    /** `GET /v1/sessions/{id}/prefs` (imserver PR #204). Status handling is the caller's. */
+    suspend fun prefs(sessionId: String, token: String): HttpResult =
+        execute(http, get(ImServer.sessionUrl(sessionId, ImServer.Paths.PREFS), token))
+
+    /** `PUT /v1/sessions/{id}/prefs` with the whole document. Status handling is the caller's. */
+    suspend fun putPrefs(sessionId: String, token: String, body: JsonObject): HttpResult =
+        execute(http, put(ImServer.sessionUrl(sessionId, ImServer.Paths.PREFS), body, token))
+
     /**
      * `POST /v1/sessions/{id}{action}` with a JSON body. Returns the 2xx body.
      * Throws [HttpFailure] for any other status, [IOException] for transport.
@@ -220,6 +228,14 @@ class ImApiClient(
         }
         return builder.build()
     }
+
+    private fun put(url: String, body: JsonObject, bearer: String): Request =
+        Request.Builder()
+            .url(url)
+            .header(ImServer.HEADER_CONTENT_TYPE, ImServer.CONTENT_TYPE_JSON)
+            .header(ImServer.HEADER_AUTHORIZATION, ImServer.bearer(bearer))
+            .put(body.toString().toRequestBody(jsonMedia))
+            .build()
 
     private suspend fun execute(client: OkHttpClient, request: Request): HttpResult =
         suspendCancellableCoroutine { continuation ->

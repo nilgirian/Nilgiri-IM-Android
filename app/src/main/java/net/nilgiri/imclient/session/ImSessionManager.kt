@@ -47,6 +47,8 @@ import net.nilgiri.imclient.data.network.HttpFailure
 import net.nilgiri.imclient.data.network.HttpResult
 import net.nilgiri.imclient.data.network.ImApiClient
 import net.nilgiri.imclient.data.network.ImServer
+import net.nilgiri.imclient.data.sync.PrefsSync
+import net.nilgiri.imclient.push.PushRegistration
 import net.nilgiri.imclient.ui.terminal.Ansi
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -74,6 +76,9 @@ class ImSessionManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    /** Per-character `/prefs` sync (iOS PR #189). The UI reloads on [PrefsSync.applied]. */
+    val prefsSync = PrefsSync(context, api, scope)
+
     private val _state = MutableStateFlow(SessionUiState())
     val state: StateFlow<SessionUiState> = _state.asStateFlow()
 
@@ -89,6 +94,8 @@ class ImSessionManager(
         set(value) {
             field = value
             ui { copy(signedIn = value != null) }
+            // No bearer: prefs stop syncing (iOS `notePrefsSession` clear).
+            if (value == null) prefsSync.detach()
         }
     private var sessionId: String? = null
     private var lastSeq: Long = 0
@@ -351,8 +358,11 @@ class ImSessionManager(
     fun restoreOnLaunch() {
         if (didRestore) return
         didRestore = true
-        scope.launch { restoreOnLaunchInternal() }
+        restoreJob = scope.launch { restoreOnLaunchInternal() }
     }
+
+    /** The launch restore, so a notification tap at cold start waits for it. */
+    private var restoreJob: Job? = null
 
     fun login() {
         if (current.busy) return
@@ -631,6 +641,11 @@ class ImSessionManager(
             put("color", true)
             put("multi", true)
             put("active", true)
+            // FCM token already known: bind it at login (imserver PR #204).
+            PushRegistration.currentToken()?.let { device ->
+                put("deviceToken", device)
+                put("platform", PushRegistration.PLATFORM)
+            }
             if (includeSince) put("since", lastSeq)
         }
         beginReentry()
@@ -794,6 +809,7 @@ class ImSessionManager(
         persistAccount()
         if (switching) resetServerBadge()
         settleAfterResume(arrivalAnnouncement(login.character, login.resumed))
+        flushPushRegistration()
     }
 
     /**
@@ -979,6 +995,7 @@ class ImSessionManager(
         outageLatched = false
         ui { copy(outage = null) }
         persistAccount()
+        notePrefsSession(refresh = true)
         claimActive()
         val foreground = inForeground
         pendingUnpark = !foreground
@@ -1069,6 +1086,98 @@ class ImSessionManager(
             status = failureMessage(e)
             false
         }
+    }
+
+    // =====================================================================
+    // Prefs sync and push (iOS PR #189, imserver PR #204)
+    // =====================================================================
+
+    /**
+     * Publishes the on-screen character's session to [prefsSync], iOS
+     * `notePrefsSession`. Called where character, session id and bearer
+     * agree (resume, login, create, switch). A missing piece detaches.
+     */
+    private fun notePrefsSession(refresh: Boolean = false) {
+        val who = character?.trim().orEmpty()
+        val id = sessionId
+        val bearer = token
+        if (who.isEmpty() || id.isNullOrEmpty() || bearer.isNullOrEmpty()) {
+            prefsSync.detach()
+            return
+        }
+        if (refresh) prefsSync.attach(who, id, bearer)
+    }
+
+    /** A new or refreshed FCM token. Binds every held character when signed in. */
+    fun onPushToken(device: String) {
+        if (device.isEmpty()) return
+        PushRegistration.remember(device)
+        scope.launch { flushPushRegistration() }
+    }
+
+    /** Whether a push for [who] would only repeat what is on screen right now. */
+    fun isShowing(who: String?): Boolean {
+        val name = who?.trim().orEmpty()
+        if (!inForeground || token == null || name.isEmpty()) return false
+        return character?.trim()?.equals(name, ignoreCase = true) == true
+    }
+
+    /**
+     * A notification was tapped: bring [who] on screen when this device
+     * holds them. The current character or an unknown name changes nothing.
+     */
+    fun openFromNotification(who: String?) {
+        val name = who?.trim().orEmpty()
+        if (name.isEmpty()) return
+        scope.launch {
+            // Cold start from a tap: let the launch resume settle first.
+            restoreJob?.join()
+            if (character?.trim()?.equals(name, ignoreCase = true) == true) return@launch
+            if (!held.containsKey(characterKey(name))) return@launch
+            switchToCharacterInternal(name)
+        }
+    }
+
+    /** iOS `PushRegistration.flush`: register when a bearer and a token are both known. */
+    private suspend fun flushPushRegistration() {
+        if (token == null) return
+        val device = PushRegistration.currentToken() ?: return
+        registerDevice(device)
+    }
+
+    /**
+     * Binds every logged-in character to this device's FCM token, iOS
+     * `registerDevice`: `POST /device {token, platform:"fcm", multi, active}`.
+     * The one on screen is `active: true`; `multi` keeps the others bound.
+     * Nothing is cleared on unlink or park, as on iOS: `/close` drops the
+     * binding server-side, and a parked character should still be notified.
+     */
+    private suspend fun registerDevice(device: String) {
+        val activeId = sessionId
+        val pending = ArrayList<Triple<String, String, Boolean>>()
+        for (slot in held.values) {
+            if (slot.sessionId == activeId || slot.sessionId.isEmpty() || slot.token.isEmpty()) continue
+            pending.add(Triple(slot.sessionId, slot.token, false))
+        }
+        val activeToken = token
+        if (activeId != null && activeToken != null) pending.add(Triple(activeId, activeToken, true))
+        for ((id, bearer, active) in pending) {
+            val body = buildJsonObject {
+                put("token", device)
+                put("platform", PushRegistration.PLATFORM)
+                put("multi", true)
+                put("active", active)
+            }
+            try {
+                api.sessionPost(id, bearer, ImServer.Paths.DEVICE, body)
+            } catch (e: HttpFailure) {
+                if (!active) continue
+                status = if (e.status == 409 && ServerErrors.isDeviceLimit(e.message)) DEVICE_FULL_MESSAGE else e.message
+            } catch (_: IOException) {
+                // Offline: the next login or token refresh registers again.
+            }
+        }
+        if (token != null && sessionId != null) claimActive()
     }
 
     /** `POST /active`. A 409 before a device token exists is ignored. */
@@ -1778,6 +1887,7 @@ class ImSessionManager(
         persistAccount()
         if (switching) resetServerBadge()
         settleAfterResume(arrivalAnnouncement(nextCharacter, login.resumed))
+        flushPushRegistration()
     }
 
     private fun returnToLogin(message: String) {
@@ -2041,6 +2151,7 @@ class ImSessionManager(
         if (foreground && !desiredParked) startLive()
         val who = character
         if (who != null) status = if (atMenu) "At the menu as $who." else "Playing as $who"
+        flushPushRegistration()
     }
 
     private fun loadRoster() {
@@ -2198,6 +2309,7 @@ class ImSessionManager(
         store.name = slot.name
         store.activeCharacter = slot.name
         rememberCharacter(slot.name)
+        notePrefsSession(refresh = true)
     }
 
     /** `GET /characters` with the on-screen bearer, or any held one. */

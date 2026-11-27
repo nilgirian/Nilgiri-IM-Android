@@ -6,7 +6,7 @@ This repository is the Android port of the iOS app in [`nilgirian/Nilgiri-IM-Cli
 
 The app does not talk to the game over telnet. It connects over HTTPS to the Nilgiri IM server at `https://nilgiri.net/im`, which keeps the game session alive. The IM server is part of the game's server code, which is not public.
 
-The app is Kotlin + Jetpack Compose + Material 3. **Milestone 1 (playable core) is in place:** login and parked-session resume, character creation, the ANSI transcript with the command bar and welcome menu, the live SSE stream with the since-poll fallback, and park/unpark on background/foreground. **Milestone 2 (multi-character and vitals) is in place:** up to six characters with a picker, per-character sessions and vitals, the HMV header, death and XP/level flashes, compass exit chips, and each character's grey last command. **Milestone 3 (play-screen chrome) is in place:** action slots and hot buttons (swipe left on the log), the keyboard settings card (swipe right on the log) with Matrix Mode, the credits launch splash, and Tab M8 layout polish. **Client-side porting is complete; push notifications are paused** until the shared `imserver` `/device` change for Android tokens is coordinated. Behavior and copy follow the iOS client closely so the two apps feel the same.
+The app is Kotlin + Jetpack Compose + Material 3. **Milestone 1 (playable core) is in place:** login and parked-session resume, character creation, the ANSI transcript with the command bar and welcome menu, the live SSE stream with the since-poll fallback, and park/unpark on background/foreground. **Milestone 2 (multi-character and vitals) is in place:** up to six characters with a picker, per-character sessions and vitals, the HMV header, death and XP/level flashes, compass exit chips, and each character's grey last command. **Milestone 3 (play-screen chrome) is in place:** action slots and hot buttons (swipe left on the log), the keyboard settings card (swipe right on the log) with Matrix Mode, the credits launch splash, and Tab M8 layout polish. **Client-side porting is complete**, including FCM push notifications and per-character `/prefs` sync (imserver PR #204, iOS PR #189). Behavior and copy follow the iOS client closely so the two apps feel the same.
 
 ## Target hardware
 
@@ -29,6 +29,17 @@ Compose BOM is pinned to `2026.06.01`. Compose 1.12 / BOM `2026.08.00` and later
 - Android Studio (recommended) or the Gradle wrapper, with JDK 17
 - Android SDK 35 installed in the IDE. The code is written on a machine without the Android SDK: every source file is compile-checked with Kotlin 2.2.21 against the Compose 1.11.4 / Material 3 1.4.0 artifacts from BOM `2026.06.01` plus Android API stand-ins, but the first full Gradle build happens in Android Studio
 - Open this folder, let Gradle sync, and run the `app` configuration on an emulator or a device
+
+### Push notifications (FCM)
+
+Push is optional at build time. Without a Firebase config the app builds and runs normally with push off (Firebase is never initialised; every Firebase call is guarded).
+
+1. In the [Firebase Console](https://console.firebase.google.com/), open (or create) the project, add an **Android app** with package name `net.nilgiri.imclient`, and download its `google-services.json`.
+2. Drop it in as **`app/google-services.json`**. It is gitignored; never commit it.
+3. In the Firebase Console, make sure **Cloud Messaging** (Firebase Cloud Messaging API v1) is enabled for the project, and give the imserver the matching service-account credentials so it can send to `platform: "fcm"` tokens.
+4. Sync Gradle and rebuild. `app/build.gradle.kts` applies the `com.google.gms.google-services` plugin only when that file exists.
+
+On Android 13+ the app asks once for the notification permission after the first sign-in; if it is denied it does not ask again (turn it on in system Settings → Apps → Nilgiri IM → Notifications). Notifications use the high-importance "Game messages" channel. Tapping one opens the app on that character. A push for the character already on screen with the app in front is not shown.
 
 ### Gradle wrapper
 
@@ -120,7 +131,8 @@ The iOS app is a single `IMSession` (`ObservableObject`) plus SwiftUI screens. T
 | `IMSession` HTTP/SSE | `data/network/ImServer`, `ImApiClient` | Endpoints, OkHttp calls, SSE read straight off `ResponseBody.source()` |
 | `SessionSecrets` (Keychain) | `data/local/SessionSecrets` | Per-character token, session id, password; AES-256-GCM key in the Android Keystore |
 | UserDefaults | `data/local/SessionStore` | Name, active character, roster, display names, per-character last seq / vitals / disconnect marker, open creation id |
-| `PushRegistration` / APNs | not yet | FCM needs a server-side bind first |
+| `PushRegistration` / APNs | `push/PushRegistration`, `NilgiriFirebaseMessagingService`, `PushNotifications` | FCM token, `/device` bind for every held character, channel, tap → switch character |
+| `ActionMenuStore` server sync (PR #189) | `data/sync/PrefsSync` | Per-character `/prefs` pull on attach, debounced PUT, last write wins on `updatedAt` |
 
 Root screen follows the iOS `RootView` rule: adding a character → login or creation over the play screen; signed in or choosing a character → transcript; creating → character creation; otherwise login.
 
@@ -145,7 +157,7 @@ Play-screen chrome (Milestone 3, iOS `main` plus PR #183 and PR #184):
 - **Matrix Mode:** display only. Every painted colour becomes a green of similar brightness (iOS `MatrixShade`: Rec. 709 luma as green, 18 % red, 8 % blue). Text is never changed.
 - **Transcript text:** rows use the terminal font's own line height with no extra spacing, so ASCII art and boxes sit tight as on iOS. Speech and channel lines (iOS `CommunicationLine`: a channel `kind`, or `Name says, "…"`-style sentences) wrap with whole short words and a two-space continuation indent; on a portrait phone (smallest width under 600 dp) they are also 4 points larger and wrap at the columns that size fits. Tablets and landscape keep one size.
 - **Word hilite (iOS `TranscriptWord`):** a quick tap on a word in the log paints a yellow wash behind it (green in Matrix Mode); the same word again clears it, another word moves it, and a tap on a gap leaves it alone. A word is the whitespace-delimited token with punctuation and symbols peeled off the ends, so `guard,` and `2.guard` hilite `guard` and `2.guard`. Hot buttons and actions send `<action> <word>` while it is lit, and sending keeps it. It follows its line as new lines arrive, and clears when its glyphs leave the visible log (scrolled away or covered by the keyboard), when its line leaves the buffer, or on a character switch. The tap never takes the touch: scrolling, the sideways card swipe, long-press selection, and links all work as before.
-- **Action slots (swipe left anywhere on the log, or ⋮ → Action buttons):** up to 30 Actions and 6 Hot Buttons per character, seeded with `get all from corpse`, `inventory`, `drink water`, `eat bread`, `yibble` and smile / hit / look / flee (S H L F). Tap sends the text whole (no `;` splitting, as on iOS), followed by one space and the hilited log word when there is one, and closes the card; a blank row opens its editor instead; double tap edits the words and one of six colours; hold and drag reorders, a rightward swipe deletes an action, dragging an action below the list makes it a hot button, and dragging a hot button out of its well returns it to Actions. A text lives in one list only. Saved under the iOS keys `im.actionShortcuts.<name>` and `im.hotButtons.<name>`; iCloud sync has no Android counterpart, so lists stay on the device.
+- **Action slots (swipe left anywhere on the log, or ⋮ → Action buttons):** up to 30 Actions and 6 Hot Buttons per character, seeded with `get all from corpse`, `inventory`, `drink water`, `eat bread`, `yibble` and smile / hit / look / flee (S H L F). Tap sends the text whole (no `;` splitting, as on iOS), followed by one space and the hilited log word when there is one, and closes the card; a blank row opens its editor instead; double tap edits the words and one of six colours; hold and drag reorders, a rightward swipe deletes an action, dragging an action below the list makes it a hot button, and dragging a hot button out of its well returns it to Actions. A text lives in one list only. Saved under the iOS keys `im.actionShortcuts.<name>` and `im.hotButtons.<name>`, and synced per character through the server's `/prefs` (iOS PR #189) once the player has edited them.
 - **PR #184:** while a field in the right card has the keyboard, the list is shortened by the keyboard plus a 12 dp gap and the editing row (field, trash, and swatches) is scrolled to rest just above the keys.
 - **Splash (PR #183):** a white cover for three seconds, then a 0.35 s fade: the app name, "by Frederick Manligas Nacino", "Nilgiri the Forgotten World / by / Robert Jeremy Bogue and Frederick Nacino", and the version line an eighth of the screen down, with the knight and dice fitted underneath. Session restore runs behind it; the command keyboard waits for it.
 
@@ -161,12 +173,12 @@ JSON `Content-Type` is `application/json`. Authenticated session calls send `Aut
 
 | Method | Path | Body | Success |
 | --- | --- | --- | --- |
-| `POST` | `/v1/login` | `{name, password, color: true, multi: true, active: true, deviceToken?, environment?, since?}` | `LoginResponse` |
+| `POST` | `/v1/login` | `{name, password, color: true, multi: true, active: true, deviceToken?, platform?, since?}` | `LoginResponse` |
 | `POST` | `/v1/create` | `{name, email}` | create draft (`cid`, `greeting`, a `CreateStep`) or a finished `LoginResponse` |
 | `POST` | `/v1/create/{cid}/answer` | `{value}` | next `CreateStep` or a finished `LoginResponse` |
 | `DELETE` | `/v1/create/{cid}` | (none) | fire-and-forget abort; 404/410 are quiet |
 
-`since` on login is the last line seq already on screen, so the login body can include catch-up lines. `deviceToken` / `environment` are the iOS APNs hex token and `sandbox` or `production`. Android FCM will need a later server-aware bind; do not send an FCM token as if it were APNs.
+`since` on login is the last line seq already on screen, so the login body can include catch-up lines. Android sends `deviceToken` (the FCM registration token) with `platform: "fcm"` when a token is already known; iOS sends its APNs hex token with `environment`.
 
 ### Authenticated session routes
 
@@ -177,7 +189,9 @@ JSON `Content-Type` is `application/json`. Authenticated session calls send `Aut
 | `POST` | `/v1/sessions/{id}/input` | `{text}` | Game command, or welcome-menu choice `1` / `0`. Response may include `menu` / `state` or `{closed:true}`. |
 | `POST` | `/v1/sessions/{id}/password` | `{current, new}` | Welcome-menu password change. Success is `{ok:true}`; failure may include `{error}`. |
 | `POST` | `/v1/sessions/{id}/park` | `{parked: true\|false}` | Park or go live. Parking on the welcome menu can return `{closed:true}` and unlink. |
-| `POST` | `/v1/sessions/{id}/device` | `{token, environment, multi: true, active}` | Bind a push token. iOS uses APNs hex + `sandbox`/`production`. `multi` is always true so a bind does not unlink other characters on the device. 409 `"device limit"` means six characters are already bound. |
+| `POST` | `/v1/sessions/{id}/device` | `{token, platform: "fcm", multi: true, active}` | Bind the FCM token (iOS: APNs hex + `environment`). Sent for every held character, `active: true` only for the one on screen, after login, creation, a switch, and a new token. `multi` is always true so a bind does not unlink other characters on the device. An empty `token` clears the binding. Answers `{ok, active, count, limit, bound, platform}`; 409 `"device limit"` means six characters are already bound. |
+| `GET` | `/v1/sessions/{id}/prefs` | — | This character's prefs: `{character, updatedAt (ms), actionShortcuts [{text,color}], hotButtons [{text,icon,color}], settings {…}}`, or `{character, updatedAt: 0}` when nothing was saved. `settings` holds only explicitly set switches (`hideKeyboardPortrait`, `hideKeyboardLandscape`, `hideHotButtonLabels`, `keepLastCommand`, `showActionHelp`, `matrixMode`). |
+| `PUT` | `/v1/sessions/{id}/prefs` | same document | Last write wins on `updatedAt`. Answers `saved: true\|false` plus the authoritative document; `saved: false` means the server copy is newer and is adopted locally. The untouched fresh-install seed is never uploaded. 404/405 (older server) and offline are silent. |
 | `POST` | `/v1/sessions/{id}/close` | `{}` | Unlink and close the MUD session. |
 | `POST` | `/v1/sessions/{id}/badge/reset` | `{}` | Clear the server-side badge. |
 | `POST` | `/v1/sessions/{id}/active` | `{}` | Claim the on-screen character for pushes. 409/400 are ignored until a device token exists. |
@@ -247,11 +261,8 @@ Done (Milestone 3, play-screen chrome — client-side porting complete):
 
 Done since: **resume reveal** (iOS `beginReveal`: on a login or since batch that brings a disconnect separator, the separator is parked on the bottom edge, held 0.4 s, then eased to the newest line over 1.0 s ease-in-out; a drag stops it, the launch cover and a character switch skip it) and a **signed release APK** via `keystore.properties`.
 
-Not ported yet (small iOS details): iCloud sync of lists and switches.
-
-Paused:
-
-12. **Push notifications** — FCM + `POST_NOTIFICATIONS` + `POST /device`. The current `/device` body is APNs-oriented (`environment`: sandbox/production); on hold until server support for Android tokens is coordinated.
+12. **Push notifications** — FCM + `POST_NOTIFICATIONS` + `POST /device` with `platform: "fcm"` (imserver PR #204). Needs `app/google-services.json`; see *Push notifications (FCM)* above.
+13. **Per-character prefs sync** — Actions, Hot Buttons and the left-card switches follow the character across devices through `/prefs` (iOS PR #189). iCloud itself has no Android counterpart; the server copy replaces it.
 
 ## Reporting problems
 

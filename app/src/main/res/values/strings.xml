@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nilgiri IM</string>
+    <string name="notification_channel_name">Game messages</string>
+    <string name="notification_channel_description">Tells and other game events while a character is away from the screen.</string>
 </resources>
