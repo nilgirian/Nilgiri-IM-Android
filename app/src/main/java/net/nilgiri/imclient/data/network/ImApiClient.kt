@@ -35,7 +35,12 @@ data class HttpResult(val status: Int, val body: String) {
  * `{"error": ...}` string, or `Request failed (<status>)`, as in iOS `post`.
  * Status 0 means there was no session to update.
  */
-class HttpFailure(val status: Int, override val message: String) : Exception(message)
+/** [message] is the JSON `error` (or a generic line); [serverMessage] is the JSON `message`, if any. */
+class HttpFailure(
+    val status: Int,
+    override val message: String,
+    val serverMessage: String? = null,
+) : Exception(message)
 
 /**
  * HTTPS client for the Nilgiri IM server. Mirrors the requests `IMSession.swift`
@@ -118,7 +123,7 @@ class ImApiClient(
         if (!result.isSuccess) {
             val message = ServerErrors.errorField(json, result.body)
                 ?: "Request failed (${result.status})"
-            throw HttpFailure(result.status, message)
+            throw HttpFailure(result.status, message, ServerErrors.messageField(json, result.body))
         }
         return result.body
     }
@@ -168,9 +173,22 @@ class ImApiClient(
                         return
                     }
                     try {
+                        // `event:` names the next `data:` line; a blank line ends the event.
+                        var eventName = ""
                         while (true) {
                             val line = source.readUtf8Line() ?: break
-                            val event = SseLineParser.parse(json, line) ?: continue
+                            val trimmed = line.removeSuffix("\r")
+                            if (trimmed.isEmpty()) {
+                                eventName = ""
+                                continue
+                            }
+                            if (trimmed.startsWith("event:", ignoreCase = true)) {
+                                eventName = trimmed.substring(6).trim().lowercase()
+                                continue
+                            }
+                            val event = SseLineParser.parse(json, trimmed, eventName)
+                            if (trimmed.startsWith("data:")) eventName = ""
+                            if (event == null) continue
                             if (trySendBlocking(event).isClosed) break
                         }
                         close()
@@ -248,10 +266,11 @@ class ImApiClient(
  * `event:`, `id:`, `retry:`, blank lines, and anything unparsable are ignored.
  */
 object SseLineParser {
-    fun parse(json: Json, raw: String): SseEvent? {
+    fun parse(json: Json, raw: String, eventName: String = ""): SseEvent? {
         val line = raw.removeSuffix("\r")
         if (line.startsWith("data:")) {
             val payload = line.substring(5).removePrefix(" ")
+            disconnected(json, payload, eventName)?.let { return it }
             val dto = LineDto.decode(json, payload) ?: return null
             return SseEvent.Line(dto)
         }
@@ -264,5 +283,22 @@ object SseLineParser {
             return SseEvent.MenuFlags(menu, state)
         }
         return null
+    }
+
+    /**
+     * `event: disconnected`, or an untagged `data:` object that says
+     * `connected:false` and has no `seq` (a transcript line always has one).
+     */
+    private fun disconnected(json: Json, payload: String, eventName: String): SseEvent.Disconnected? {
+        val obj = JsonFields.parseObject(json, payload)
+        val tagged = eventName == "disconnected"
+        if (!tagged) {
+            if (obj == null || obj["seq"] != null) return null
+            if (JsonFields.lenientBool(obj, "connected") != false) return null
+        }
+        return SseEvent.Disconnected(
+            disconnectedAt = obj?.let { JsonFields.epochMillis(it, "disconnectedAt") }?.takeIf { it > 0 },
+            message = obj?.let { JsonFields.string(it, "message") },
+        )
     }
 }

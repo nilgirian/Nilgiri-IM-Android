@@ -169,7 +169,9 @@ JSON `Content-Type` is `application/json`. Authenticated session calls send `Aut
 
 **LoginResponse:** `token`, `sessionId`, `character`, `lines?`, `resumed?`, `parked?`, `disconnectedAt?`, `menu?`, `state?`, `active?`, `deviceBound?`, `deviceCount?`, `deviceLimit?`
 
-**SinceResponse:** `closed`, `lines`, `disconnectedAt?`, `resumed?`, `menu?`, `state?`
+**SinceResponse:** `closed`, `lines`, `disconnectedAt?`, `resumed?`, `menu?`, `state?`, `connected?`
+
+**Detached restore (imserver PR #203, iOS PR #188):** after a combined MUD and imserver restart a restored session keeps its old scrollback with no MUD attached. Android treats it as *detached* when since says `connected:false`, `closed` with `resumed`, or `410`; when the stream sends `event: disconnected` (or a `data:` object with `connected:false` and no `seq`); or when `POST /input` answers `409 not_connected` (legacy `500 not connected`, `410`, or `200 {closed:true}`). The transcript stays, the command bar, compass, and hot buttons give way to a Reconnect banner (the reason, or "Disconnected from the game." / "Reconnecting…"), and `/v1/login` runs once on launch, foreground, switch, or the Reconnect tap, then with backoff (2 s doubling to 30 s) from the poll. With no saved password Reconnect opens the login form without Unlink. `resumed:true` on login only means the buffer was reused: explicit `menu` / `state` win; without them the login's own lines decide (`Make your choice:` is the menu), and a detached reconnect otherwise lands on the welcome menu. `403 {"error":"wizlocked","message":…}` is shown on the banner (or the login form) instead of the outage alert and the character stays linked. A live since, a game line on the stream, or a successful login clears the state. Stream `401` / `403` / `404` stop the retry loop and leave the rejection to the since poll; `410` goes detached. Each held character keeps its own detached flag and reason across switches.
 
 **LineDto:** `seq`, `at`, `kind`, `text`. Local disconnect separators are client-only (`kind` `"separator"`) and must not move the since cursor.
 

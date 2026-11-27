@@ -21,6 +21,9 @@ data class ProgressPulse(val id: Int, val messages: List<String>)
 /** Default status line, as in `IMSession.status`. */
 const val DEFAULT_STATUS = "Parked on the IM server when this app is in the background."
 
+/** iOS default reconnect reason. */
+const val DETACHED_REASON = "Disconnected from the game."
+
 /**
  * Everything the Compose UI reads from [ImSessionManager]. Immutable; the
  * manager publishes a new copy on every change.
@@ -49,6 +52,17 @@ data class SessionUiState(
     val atMenu: Boolean = false,
     /** A menu choice is in flight. */
     val menuBusy: Boolean = false,
+    /**
+     * The scrollback is on screen but the MUD is not attached (imserver PR
+     * #203, iOS PR #188): since said `connected:false` or closed+resumed, the
+     * stream sent `disconnected`, or input was refused `not_connected`. The
+     * command bar, compass, and hot buttons give way to the Reconnect banner.
+     */
+    val detached: Boolean = false,
+    /** A re-login of the detached session is in flight. */
+    val reconnecting: Boolean = false,
+    /** Why the banner is up: a wizlock sentence or a short local line. */
+    val detachReason: String? = null,
     /**
      * One-shot message shown over any screen until dismissed: the character
      * deletion confirmation. Null hides it.
@@ -119,6 +133,17 @@ data class SessionUiState(
             signedIn || choosingCharacter -> Screen.Transcript
             creating -> Screen.Create
             else -> Screen.Login
+        }
+
+    /** iOS `reconnectBannerText`. */
+    val reconnectBannerText: String
+        get() {
+            val reason = detachReason?.trim().orEmpty()
+            if (reconnecting) {
+                if (reason.isEmpty() || reason == DETACHED_REASON) return "Reconnecting…"
+                return "$reason\nReconnecting…"
+            }
+            return reason.ifEmpty { DETACHED_REASON }
         }
 
     /** The picker offers another login only below six characters and below the server count. */

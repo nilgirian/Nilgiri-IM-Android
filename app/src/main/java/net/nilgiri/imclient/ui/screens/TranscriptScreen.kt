@@ -86,6 +86,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -150,8 +151,16 @@ fun TranscriptScreen(
     // input bar, which also leaves the log more room on a short landscape
     // screen. Leaving the game for the welcome menu folds it again.
     var compassShown by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state.atMenu) { if (state.atMenu) compassShown = false }
+    // The welcome menu and a detached session (Reconnect banner) both take
+    // the command bar's place: no compass, hot buttons, or typed commands.
+    val inputLocked = state.atMenu || state.detached
     val actionDrawer = rememberEdgeDrawerState()
+    LaunchedEffect(inputLocked) {
+        if (inputLocked) {
+            compassShown = false
+            if (state.detached && actionDrawer.isOpen) actionDrawer.close()
+        }
+    }
     val context = LocalContext.current
     val menu = remember { ActionMenuStore(context) }
     LaunchedEffect(state.character) { menu.reload(state.character) }
@@ -166,7 +175,7 @@ fun TranscriptScreen(
     // switch for this orientation decides: on drops the keyboard, off brings
     // it up again (after a rotation, a moved switch, or a closed card).
     val keyboardPaused = launchSplashVisible || keyboardDrawer.isOpen || actionDrawer.isOpen ||
-        state.characterPickerPresented || state.atMenu
+        state.characterPickerPresented || inputLocked
     LaunchedEffect(keyboardPaused, hidesKeyboard, portrait) {
         when {
             keyboardPaused -> focusManager.clearFocus()
@@ -198,7 +207,7 @@ fun TranscriptScreen(
     // they were. Not on the welcome menu.
     val sendShortcut: (String) -> Unit = { text ->
         val command = text.trim()
-        if (!state.atMenu && command.isNotEmpty()) session.sendDirect(command)
+        if (!inputLocked && command.isNotEmpty()) session.sendDirect(command)
     }
 
     Box(
@@ -234,7 +243,7 @@ fun TranscriptScreen(
                     onHilite = { hilite = it },
                     modifier = Modifier.fillMaxSize(),
                 )
-                if (!state.atMenu) {
+                if (!inputLocked) {
                     // Packed to the bottom right of the log, a thumb's width
                     // off the bezel, above the compass row.
                     HotButtonStack(
@@ -253,7 +262,9 @@ fun TranscriptScreen(
                     progressPulse = state.progressPulse,
                 )
             }
-            if (state.atMenu) {
+            if (state.detached) {
+                ReconnectBanner(state, session)
+            } else if (state.atMenu) {
                 GameMenuPanel(state, session)
             } else {
                 Surface(
@@ -368,7 +379,7 @@ private fun TranscriptTopBar(
                             onOpenKeyboardSettings()
                         },
                     )
-                    if (!state.atMenu) {
+                    if (!state.atMenu && !state.detached) {
                         DropdownMenuItem(
                             text = { Text(if (compassShown) "Hide compass" else "Show compass") },
                             onClick = {
@@ -505,7 +516,7 @@ private fun Transcript(
         }
         // Entering the game from the welcome menu always lands on the newest
         // line, even if the reader had scrolled up to read the banner.
-        LaunchedEffect(listState, state.atMenu) {
+        LaunchedEffect(listState, state.atMenu, state.detached) {
             if (!state.atMenu) {
                 follow = true
                 unseen = 0
@@ -1001,6 +1012,51 @@ private fun CommandBar(
  * Welcome menu: Enter the game (`1`), Change password (`POST /password`),
  * and Quit (`0`, which unlinks). Port of iOS `GameMenuPanel`.
  */
+/**
+ * In the command bar's place while the MUD is not attached (iOS PR #188
+ * `ReconnectBanner`). The scrollback above is the saved transcript,
+ * unchanged. Reconnect posts `/v1/login` again; with no saved password that
+ * returns to the login form without Unlink.
+ */
+@Composable
+private fun ReconnectBanner(state: SessionUiState, session: ImSessionManager) {
+    Surface(color = ChromeBar) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
+            Text(
+                text = state.reconnectBannerText,
+                color = Color.White,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = { session.reconnect() },
+                enabled = !state.reconnecting && !state.busy,
+                colors = ButtonDefaults.buttonColors(containerColor = PanelButton, contentColor = Color.White),
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .align(Alignment.CenterHorizontally),
+            ) {
+                Text("Reconnect", fontWeight = FontWeight.SemiBold)
+                if (state.reconnecting) {
+                    Spacer(Modifier.size(8.dp))
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun GameMenuPanel(state: SessionUiState, session: ImSessionManager) {
     var changing by rememberSaveable { mutableStateOf(false) }

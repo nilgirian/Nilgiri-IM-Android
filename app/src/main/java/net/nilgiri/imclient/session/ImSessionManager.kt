@@ -43,6 +43,7 @@ import net.nilgiri.imclient.data.model.OutageKind
 import net.nilgiri.imclient.data.model.ServerErrors
 import net.nilgiri.imclient.data.model.SinceResponse
 import net.nilgiri.imclient.data.model.SseEvent
+import net.nilgiri.imclient.ui.terminal.Ansi
 import net.nilgiri.imclient.data.network.HttpFailure
 import net.nilgiri.imclient.data.network.HttpResult
 import net.nilgiri.imclient.data.network.ImApiClient
@@ -131,6 +132,22 @@ class ImSessionManager(
     private var completingDeletion = false
     private var didRestore = false
     private var didAutoLogin = false
+
+    /** One detached re-login at a time; a poll tick during it does not post another. */
+    private var reconnectInFlight = false
+
+    /** After a failed re-login the poll waits until this wall-clock instant (ms). */
+    private var reconnectNotBeforeMs = 0L
+    private var reconnectAttempt = 0
+
+    /**
+     * Bumped whenever the on-screen character changes (install, unlink,
+     * forget), so a login started for someone else cannot paint over them.
+     */
+    private var screenGeneration = 0
+
+    private val isDetached: Boolean
+        get() = current.detached
     private var desiredParked = false
     private var parkApplying = false
     private var lastParkOK = true
@@ -213,6 +230,9 @@ class ImSessionManager(
         val menuExit: Boolean,
         val liveDeathEpoch: Int,
         val menuDeathEpoch: Int,
+        /** Scrollback kept, MUD not attached. The command bar stays down. */
+        val detached: Boolean = false,
+        val detachReason: String? = null,
     )
 
     /** Keyed by lowercased name. */
@@ -441,6 +461,14 @@ class ImSessionManager(
         scope.launch { onResult(deleteCharacterInternal(password, confirmPassword)) }
     }
 
+    /**
+     * Reconnect button on the detached banner (iOS PR #188): one `/v1/login`
+     * now, even while the poll is waiting out a backoff.
+     */
+    fun reconnect() {
+        scope.launch { reconnectDetached(bypassBackoff = true) }
+    }
+
     /** Hides [SessionUiState.notice]. */
     fun dismissNotice() {
         ui { copy(notice = null) }
@@ -502,7 +530,7 @@ class ImSessionManager(
                 }
                 is ResumeOutcome.Outage -> holdSessionThroughOutage(outcome.kind)
                 ResumeOutcome.Closed -> handleClosedSession()
-                ResumeOutcome.Detached -> autoPasswordLogin()
+                ResumeOutcome.Detached -> autoPasswordLogin(bypassBackoff = true)
                 ResumeOutcome.Rejected -> handleRejectedSession(thenLogin = true)
                 ResumeOutcome.Superseded -> Unit
             }
@@ -535,7 +563,10 @@ class ImSessionManager(
                         handleClosedSession()
                         return
                     }
-                    ResumeOutcome.Detached -> Unit
+                    ResumeOutcome.Detached -> {
+                        autoPasswordLogin(bypassBackoff = true)
+                        return
+                    }
                     ResumeOutcome.Rejected -> if (handleRejectedSession(thenLogin = false)) return
                     ResumeOutcome.Superseded -> return
                 }
@@ -571,6 +602,7 @@ class ImSessionManager(
             ui { copy(menuBusy = false) }
             stopLive()
             token = null
+            clearDetached()
         }
         if (who.isNotEmpty()) forgetDeletedCharacter(who)
         status = CharacterDeletion.RETIRED_NAME
@@ -581,7 +613,12 @@ class ImSessionManager(
         if (name.isEmpty()) return
         if (password.isEmpty()) {
             if (!current.addingCharacter) token = null
-            status = "Enter the password to reattach the parked character."
+            status = if (isDetached) {
+                "Enter the password to reconnect."
+            } else {
+                "Enter the password to reattach the parked character."
+            }
+            if (isDetached) clearDetached()
             return
         }
         // Block the catch-up poller from firing another login while this one is in flight.
@@ -597,22 +634,50 @@ class ImSessionManager(
             if (includeSince) put("since", lastSeq)
         }
         beginReentry()
+        val screen = screenGeneration
         val result = try {
             api.login(body)
         } catch (e: IOException) {
             cancelReentry()
+            // Someone else is on screen now. This answer is not theirs.
+            if (screen != screenGeneration) return
             val kind = transportOutage(e)
             if (kind != null) {
                 didAutoLogin = false
+                if (isDetached) markDetached(kind.message)
                 reportOutage(kind)
+                return
+            }
+            if (isDetached && !current.addingCharacter) {
+                markDetached(failureMessage(e))
                 return
             }
             status = failureMessage(e)
             return
         }
+        if (screen != screenGeneration) {
+            cancelReentry()
+            return
+        }
+        // Wizlock is a closed gate, not the MUD-down alert (imserver PR #203).
+        // Keep the scrollback and the bearer so Reconnect can try again later.
+        if (result.status == 403) {
+            val wizlock = ServerErrors.wizlockMessage(api.json, result.body)
+            if (wizlock != null) {
+                didAutoLogin = false
+                cancelReentry()
+                if (!current.addingCharacter && token != null) {
+                    markDetached(wizlock)
+                    return
+                }
+                status = wizlock
+                return
+            }
+        }
         OutageKind.http(api.json, result.status, result.body)?.let { kind ->
             // Leave the stored pair in place. Retry resumes it.
             didAutoLogin = false
+            if (isDetached) markDetached(kind.message)
             reportOutage(kind)
             cancelReentry()
             return
@@ -621,6 +686,7 @@ class ImSessionManager(
             // No session was created. Do not /close, and do not drop whoever is on screen.
             status = DEVICE_FULL_MESSAGE
             cancelReentry()
+            if (isDetached && !current.addingCharacter) markDetached(DEVICE_FULL_MESSAGE)
             return
         }
         if (result.status != 200) cancelReentry()
@@ -639,6 +705,7 @@ class ImSessionManager(
             ui { copy(menuBusy = false) }
             stopLive()
             token = null
+            clearDetached()
             return
         }
         if (result.status != 200) {
@@ -654,9 +721,16 @@ class ImSessionManager(
                 )
             }
             if (current.addingCharacter) return
+            // A dead restore stays on its scrollback for anything except a
+            // missing session. A boot failure must not dump the reader to Unlink.
+            if (isDetached && result.status != 404) {
+                markDetached(loginFailureBanner(result.body, message))
+                return
+            }
             ui { copy(menuBusy = false) }
             atMenu = false
             token = null
+            clearDetached()
             return
         }
         val login = LoginResponse.parse(api.json, result.body)
@@ -684,14 +758,8 @@ class ImSessionManager(
         token = login.token
         sessionId = login.sessionId
         ui { copy(parked = login.parked ?: false, savedName = name) }
-        // A fresh login stops on the menu. A resumed reattach is linkdead:
-        // stay in the game unless the server still says menu.
-        applyArrivedMenu(
-            login.menu,
-            login.state,
-            if (login.resumed == true) MenuWhenAbsent.Playing else MenuWhenAbsent.Menu,
-        )
         val serverDisconnectedAt = if (login.resumed == false) null else login.disconnectedAt
+        val wasDetached = isDetached
         if (login.resumed == false) {
             store.clearDisconnectMarker(character)
             store.clearShownDisconnect(character)
@@ -709,6 +777,16 @@ class ImSessionManager(
                 persistCursor()
             }
         }
+        // `resumed` only means the saved buffer was reused (imserver PR #203).
+        // Explicit menu and state win. When both are absent, the lines this
+        // login returned decide; a detached reconnect with nothing to read
+        // lands on the welcome menu, which is where a combined restart is.
+        applyArrivedMenu(
+            login.menu,
+            login.state,
+            menuFallback(login.lines.orEmpty(), wasDetached, login.resumed),
+        )
+        clearDetached()
         // Before the next suspension, so a replayed DEAD is gone before the bar paints.
         endReentry()
         persistAccount()
@@ -779,13 +857,42 @@ class ImSessionManager(
                     append(since.lines, since.disconnectedAt, adoptDeath)
                 }
                 applyArrivedMenu(since.menu, since.state, MenuWhenAbsent.Keep)
+                // A restored session is closed and resumed with the MUD gone.
+                // `connected:false` says the same (imserver PR #203), with or
+                // without `resumed`. The lines above stay on screen.
+                val dead = since.connected == false ||
+                    (since.closed && since.resumed == true) ||
+                    isDeadState(since.state)
                 when {
-                    since.closed && since.resumed == true -> ResumeOutcome.Detached
-                    since.closed -> ResumeOutcome.Closed
-                    else -> ResumeOutcome.Ready
+                    dead -> {
+                        markDetached(null)
+                        ResumeOutcome.Detached
+                    }
+                    since.closed -> {
+                        clearDetached()
+                        ResumeOutcome.Closed
+                    }
+                    else -> {
+                        clearDetached()
+                        ResumeOutcome.Ready
+                    }
                 }
             }
-            401, 403, 404 -> ResumeOutcome.Rejected
+            403 -> {
+                val wizlock = ServerErrors.wizlockMessage(api.json, result.body)
+                if (wizlock != null) {
+                    markDetached(wizlock)
+                    ResumeOutcome.Detached
+                } else {
+                    ResumeOutcome.Rejected
+                }
+            }
+            // Gone: the MUD session ended. Keep the scrollback and log in again.
+            410 -> {
+                markDetached(null)
+                ResumeOutcome.Detached
+            }
+            401, 404 -> ResumeOutcome.Rejected
             else -> OutageKind.http(api.json, result.status, result.body)
                 ?.let { ResumeOutcome.Outage(it) }
                 ?: ResumeOutcome.Offline
@@ -834,9 +941,9 @@ class ImSessionManager(
                 scope.launch { handleClosedSession() }
             }
             ResumeOutcome.Detached -> {
-                // A login is already reattaching this restore. Don't drop the bearer.
-                if (didAutoLogin) return
-                stopLive()
+                // Keep polling. A failed re-login stays on the scrollback and
+                // waits out its backoff instead of dropping the bearer. Its own
+                // coroutine, so the startLive() after a good login cannot cancel it.
                 scope.launch { autoPasswordLogin() }
             }
             ResumeOutcome.Rejected -> {
@@ -885,7 +992,12 @@ class ImSessionManager(
     }
 
     /** One automatic re-login per failed resume. A ready since arms it again. */
-    private suspend fun autoPasswordLogin() {
+    private suspend fun autoPasswordLogin(bypassBackoff: Boolean = false) {
+        // A detached restore keeps its bearer and retries with backoff.
+        if (isDetached) {
+            reconnectDetached(bypassBackoff)
+            return
+        }
         if (didAutoLogin) {
             token = null
             showRemainingOrLogin("Could not reattach the parked session.")
@@ -947,6 +1059,11 @@ class ImSessionManager(
             if (e !is IOException && e !is HttpFailure) throw e
             if (token == null) return true
             if (closingMenu) menuExit = false
+            if (e is HttpFailure && noteNotConnected(e)) {
+                // Unpark on a dead MUD only fails; log in again instead (in front only).
+                if (inForeground) scope.launch { reconnectDetached(bypassBackoff = false) }
+                return false
+            }
             status = failureMessage(e)
             false
         }
@@ -1021,6 +1138,11 @@ class ImSessionManager(
                 post(ImServer.Paths.CLOSE, JsonObject(emptyMap()))
             } catch (e: Exception) {
                 if (e !is IOException && e !is HttpFailure) throw e
+                // The MUD is already gone. Dropping the local bearer is the unlink.
+                if (e is HttpFailure && (notConnectedFailure(e) || e.status == 404 || e.status == 410)) {
+                    retireActiveCharacter("Unlinked. The MUD session is closed.")
+                    return
+                }
                 status = failureMessage(e)
                 if (token != null) startLive()
                 return
@@ -1038,6 +1160,8 @@ class ImSessionManager(
 
     /** Drops the on-screen bearer and its roster entry. The password stays. */
     private fun forgetActiveToken() {
+        screenGeneration += 1
+        clearDetached()
         val retiring = character
         stopLive()
         if (!retiring.isNullOrEmpty()) {
@@ -1057,6 +1181,8 @@ class ImSessionManager(
      * open the locked picker, none returns to login.
      */
     private suspend fun retireActiveCharacter(statusMessage: String) {
+        screenGeneration += 1
+        clearDetached()
         val retiring = character
         val retiringPassword = resolvedPassword(retiring ?: name)
         ui { copy(reportedDeviceCount = null) }
@@ -1149,11 +1275,19 @@ class ImSessionManager(
     /** Posts one line to `/input`. False when nothing went out or the post failed. */
     private suspend fun sendLine(text: String): Boolean {
         val line = text.trim()
-        if (line.isEmpty() || atMenu) return false
+        if (line.isEmpty() || atMenu || isDetached) return false
         menuExit = false
         return try {
-            val data = post(ImServer.Paths.INPUT, buildJsonObject { put("text", line) })
+            val data = postInput(line) ?: return false
+            if (responseClosed(data)) {
+                // The game side closed under a playing session: keep the
+                // scrollback and log in again rather than drop the line silently.
+                markDetached(null)
+                reconnectDetached(bypassBackoff = false)
+                return false
+            }
             noteMenuFlag(data)
+            if (isDetached) reconnectDetached(bypassBackoff = false)
             true
         } catch (e: Exception) {
             if (e !is IOException && e !is HttpFailure) throw e
@@ -1163,12 +1297,16 @@ class ImSessionManager(
     }
 
     private suspend fun chooseMenuInternal(choice: String) {
-        if (!atMenu || current.menuBusy) return
+        if (!atMenu || current.menuBusy || isDetached) return
         if (choice != "0" && choice != "1") return
         ui { copy(menuBusy = true) }
         menuExit = choice == "0"
         try {
-            val data = post(ImServer.Paths.INPUT, buildJsonObject { put("text", choice) })
+            val data = postInput(choice)
+            if (data == null) {
+                if (choice == "0" && token != null) menuExit = false
+                return
+            }
             // A since poll may have already dropped this menu session.
             if (token == null) return
             if (responseClosed(data)) {
@@ -1197,6 +1335,7 @@ class ImSessionManager(
         if (first != second) return "The passwords do not match."
         val who = character
         if (who.isNullOrEmpty() || token == null) return "No character is signed in."
+        if (isDetached) return NOT_CONNECTED_COPY
         if (!atMenu || current.menuBusy) return "Deleting is only available on the welcome menu."
         ui { copy(menuBusy = true) }
         try {
@@ -1204,7 +1343,7 @@ class ImSessionManager(
                 CharacterDeletion.PROMPT_FIRST -> Unit
                 CharacterDeletion.IMMORTAL -> return CharacterDeletion.IMMORTAL
                 DELETE_STEP_CLOSED -> return deletionClosedEarly()
-                else -> return "The game did not ask for your password. Nothing was deleted."
+                else -> return if (isDetached) NOT_CONNECTED_COPY else "The game did not ask for your password. Nothing was deleted."
             }
             when (
                 deleteStep(first, CharacterDeletion.PROMPT_SECOND, CharacterDeletion.INCORRECT, CharacterDeletion.CANCELLED)
@@ -1212,7 +1351,7 @@ class ImSessionManager(
                 CharacterDeletion.PROMPT_SECOND -> Unit
                 CharacterDeletion.INCORRECT, CharacterDeletion.CANCELLED -> return deletionRefused()
                 DELETE_STEP_CLOSED -> return deletionClosedEarly()
-                else -> return "The game did not answer. ${CharacterDeletion.CANCELLED}"
+                else -> return if (isDetached) NOT_CONNECTED_COPY else "The game did not answer. ${CharacterDeletion.CANCELLED}"
             }
             // From here a closed session means the deletion went through, so
             // a close seen by the stream or a poll first is not a plain unlink.
@@ -1249,7 +1388,13 @@ class ImSessionManager(
     private suspend fun deleteStep(input: String, vararg answers: String): String? {
         val mark = current.lines.lastOrNull { it.isServerLine }?.seq ?: 0L
         val data = try {
-            post(ImServer.Paths.INPUT, buildJsonObject { put("text", input) })
+            // Before the last password, a dead MUD goes to the Reconnect banner.
+            // After it, any refusal is the game closing on a deleted character.
+            if (deletingCharacter != null) {
+                post(ImServer.Paths.INPUT, buildJsonObject { put("text", input) })
+            } else {
+                postInput(input) ?: return null
+            }
         } catch (e: Exception) {
             if (e !is IOException && e !is HttpFailure) throw e
             return if (deletingCharacter != null) DELETE_STEP_CLOSED else null
@@ -1605,6 +1750,7 @@ class ImSessionManager(
             passwordOwner = null
         }
         didAutoLogin = true
+        clearDetached()
         noteDeviceCounts(login.deviceBound, login.deviceCount, login.deviceLimit)
         ui {
             copy(
@@ -1868,17 +2014,16 @@ class ImSessionManager(
                 return
             }
             ResumeOutcome.Detached -> {
-                passwordLogin()
-                if (token == null) {
-                    forgetActiveToken()
-                    showRemainingOrLogin("Could not reattach the parked session.")
-                    return
-                }
-                if (pollJob == null) startLive()
+                // Scrollback stays; log in once now, then back off (iOS PR #188).
+                autoPasswordLogin(bypassBackoff = true)
                 return
             }
             is ResumeOutcome.Outage -> reportOutage(outcome.kind)
             ResumeOutcome.Ready, ResumeOutcome.Offline -> Unit
+        }
+        if (isDetached) {
+            autoPasswordLogin(bypassBackoff = true)
+            return
         }
         if (token == null) return
         persistAccount()
@@ -1984,12 +2129,15 @@ class ImSessionManager(
             menuExit = menuExit,
             liveDeathEpoch = liveDeathEpoch,
             menuDeathEpoch = menuDeathEpoch,
+            detached = now.detached,
+            detachReason = now.detachReason,
         )
         rememberCharacter(who)
     }
 
     /** Puts a held character's session, transcript, and header on screen. */
     private fun install(slot: HeldCharacter) {
+        screenGeneration += 1
         canonicalReader.reset(characterKey(slot.name))
         val slotPassword = slot.password.ifEmpty { resolvedPassword(slot.name) }
         passwordOwner = slot.name
@@ -2029,6 +2177,13 @@ class ImSessionManager(
                 menuBusy = false,
                 progressPulse = null,
                 savedTokenAvailable = true,
+                detached = slot.detached,
+                detachReason = if (slot.detached) {
+                    slot.detachReason?.takeIf { it.isNotBlank() } ?: DETACHED_REASON
+                } else {
+                    null
+                },
+                reconnecting = false,
             )
         }
         store.character = slot.name
@@ -2122,6 +2277,12 @@ class ImSessionManager(
         if (token == null || sessionId == null) return
         // Returning to the app is one reconnect attempt, not a poll tick.
         outageLatched = false
+        if (isDetached) {
+            // The saved session is still dead. Log in again before unparking:
+            // unpark on a closed MUD only fails and would leave the bar up.
+            autoPasswordLogin(bypassBackoff = true)
+            return
+        }
         setParked(false)
         // A menu park may have closed the session while this was waiting.
         if (token == null || sessionId == null) return
@@ -2185,6 +2346,8 @@ class ImSessionManager(
         while (currentCoroutineContext().isActive && epoch == liveEpoch && sessionId == owner) {
             val bearer = token ?: return
             var receivedAny = false
+            var sawDisconnect = false
+            var refused: Int? = null
             try {
                 api.stream(owner, bearer).collect { event ->
                     if (epoch != liveEpoch || sessionId != owner || token == null) return@collect
@@ -2194,16 +2357,43 @@ class ImSessionManager(
                         if (status == STREAM_DROPPED_STATUS) status = LIVE_STATUS
                     }
                     when (event) {
-                        is SseEvent.Line -> append(listOf(event.line))
-                        is SseEvent.MenuFlags -> applyArrivedMenu(event.menu, event.state, MenuWhenAbsent.Keep)
+                        is SseEvent.Line -> {
+                            // A game line means this stream is attached. Don't clear
+                            // the banner under a re-login that is already posting.
+                            if (!reconnectInFlight) clearDetached()
+                            append(listOf(event.line))
+                        }
+                        is SseEvent.MenuFlags -> {
+                            val live = applyArrivedMenu(event.menu, event.state, MenuWhenAbsent.Keep)
+                            if (live && !reconnectInFlight) clearDetached()
+                            if (isDetached) scope.launch { reconnectDetached(bypassBackoff = false) }
+                        }
+                        is SseEvent.Disconnected -> {
+                            sawDisconnect = true
+                            noteStreamDisconnected(event)
+                        }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (e !is IOException && e !is HttpFailure) throw e
+                if (e is HttpFailure) refused = e.status
             }
             if (epoch != liveEpoch || sessionId != owner || token == null) return
+            // The server said the MUD is gone. The poll and the re-login take
+            // it from here; a good login restarts the stream.
+            if (sawDisconnect) return
+            when (refused) {
+                // Gone: keep the scrollback and log in again.
+                410 -> {
+                    markDetached(null)
+                    scope.launch { reconnectDetached(bypassBackoff = false) }
+                    return
+                }
+                // Not this bearer any more. The since poll routes the rejection.
+                401, 403, 404 -> return
+            }
             // A refused reconnect is not a second gap in the transcript.
             if (attempt == 0 || receivedAny) {
                 noteDisconnect()
@@ -2622,11 +2812,25 @@ class ImSessionManager(
     // =====================================================================
 
     /** `menu` wins when both fields arrive. `state` is `menu` or `playing`. */
-    private fun applyArrivedMenu(menu: Boolean?, state: String?, whenAbsent: MenuWhenAbsent) {
+    /**
+     * True when a live `menu` / `state` flag was applied. A `disconnected`
+     * or `closed` state (never expected, handled defensively) marks the
+     * session detached and leaves the menu flag alone.
+     */
+    private fun applyArrivedMenu(menu: Boolean?, state: String?, whenAbsent: MenuWhenAbsent): Boolean {
+        if (isDeadState(state)) {
+            markDetached(null)
+            return false
+        }
         val wasMenu = atMenu
         applyMenuValue(menu, state, whenAbsent)
         noteMenuTransition(wasMenu)
+        val folded = state?.trim()?.lowercase()
+        return menu != null || folded == "menu" || folded == "playing"
     }
+
+    private fun isDeadState(state: String?): Boolean =
+        state?.trim()?.lowercase() in DEAD_STATES
 
     /**
      * Entering the menu remembers which live death had already happened.
@@ -2666,6 +2870,177 @@ class ImSessionManager(
     private fun responseClosed(data: String): Boolean {
         val obj = JsonFields.parseObject(api.json, data) ?: return false
         return JsonFields.strictBool(obj, "closed") == true
+    }
+
+    // =====================================================================
+    // Detached restore (imserver PR #203, iOS PR #188)
+    // =====================================================================
+
+    /**
+     * Scrollback stays; the command bar comes down. A null reason keeps a
+     * wizlock sentence that is already showing.
+     */
+    private fun markDetached(reason: String?) {
+        val text = ServerErrors.bannerText(reason)
+        val next = text ?: current.detachReason?.takeIf { it.isNotBlank() } ?: DETACHED_REASON
+        ui { copy(detached = true, detachReason = next) }
+        if (!current.reconnecting) status = next
+    }
+
+    /** The MUD is attached again. Backoff resets. The transcript is not rewritten. */
+    private fun clearDetached() {
+        reconnectAttempt = 0
+        reconnectNotBeforeMs = 0L
+        if (!current.detached && current.detachReason == null) return
+        ui { copy(detached = false, detachReason = null) }
+    }
+
+    /**
+     * Posts `/v1/login` for the on-screen detached session. The poll honors
+     * the backoff; the Reconnect button, returning to the app, and a switch
+     * pass [bypassBackoff] so a lifted wizlock is not stuck behind the timer.
+     * Overlapping calls share one in-flight login.
+     */
+    private suspend fun reconnectDetached(bypassBackoff: Boolean) {
+        if (!isDetached) return
+        if (token == null || sessionId == null) return
+        if (reconnectInFlight) {
+            if (!bypassBackoff) return
+            val generation = screenGeneration
+            while (reconnectInFlight) delay(50)
+            if (generation != screenGeneration || !isDetached || token == null) return
+        }
+        if (!bypassBackoff && System.currentTimeMillis() < reconnectNotBeforeMs) return
+        character?.takeIf { it.isNotEmpty() }?.let { if (!name.equals(it, ignoreCase = true)) name = it }
+        if (password.isEmpty()) {
+            val saved = resolvedPassword(character ?: name)
+            if (saved.isNotEmpty()) {
+                password = saved
+                passwordOwner = character ?: name
+            }
+        }
+        if (password.isEmpty()) {
+            // No saved password. Leave the stored token so the next login can
+            // resume, and do not make them open Unlink to reach the form.
+            stopLive()
+            token = null
+            status = "Enter the password to reconnect."
+            return
+        }
+        val generation = screenGeneration
+        reconnectInFlight = true
+        ui { copy(reconnecting = true) }
+        status = current.reconnectBannerText
+        try {
+            passwordLogin()
+        } finally {
+            reconnectInFlight = false
+            ui { copy(reconnecting = false) }
+            if (isDetached && generation == screenGeneration) status = current.reconnectBannerText
+        }
+        if (generation != screenGeneration) return
+        if (isDetached) {
+            reconnectAttempt += 1
+            val waitMs = (1_000L shl minOf(reconnectAttempt, 5)).coerceAtMost(RECONNECT_BACKOFF_MAX_MS)
+            reconnectNotBeforeMs = System.currentTimeMillis() + waitMs
+            if (token != null && pollJob == null && inForeground && !desiredParked) startLive()
+        } else {
+            reconnectAttempt = 0
+            reconnectNotBeforeMs = 0L
+        }
+    }
+
+    /** Prefer the server's `message` on the banner. [fallback] is the `error` code. */
+    private fun loginFailureBanner(body: String, fallback: String): String =
+        ServerErrors.bannerText(ServerErrors.messageField(api.json, body))
+            ?: fallback.trim().ifEmpty { "Could not reconnect." }
+
+    /**
+     * `409 not_connected` (imserver PR #203) or a legacy `500` whose error
+     * says `not connected`. False for everything else, including a device-limit 409.
+     */
+    private fun notConnectedFailure(e: HttpFailure): Boolean {
+        val folded = e.message.trim().lowercase()
+        val mentions = folded == "not_connected" || folded.contains("not connected")
+        return (e.status == 409 || e.status == 500) && mentions
+    }
+
+    /** True when this refusal means the MUD socket is gone. Marks the session detached. */
+    private fun noteNotConnected(e: HttpFailure): Boolean {
+        if (!notConnectedFailure(e)) return false
+        markDetached(ServerErrors.bannerText(e.serverMessage) ?: "Not connected to the game.")
+        return true
+    }
+
+    /**
+     * `POST /input`. A dead MUD (`409 not_connected`, legacy `500 not
+     * connected`, `410`) drops the command bar for the Reconnect banner and
+     * starts one re-login; `401` / `403` / `404` route through the rejected
+     * path. Either way the result is null, so nothing is dropped silently.
+     */
+    private suspend fun postInput(text: String): String? {
+        try {
+            return post(ImServer.Paths.INPUT, buildJsonObject { put("text", text) })
+        } catch (e: HttpFailure) {
+            if (noteNotConnected(e)) {
+                reconnectDetached(bypassBackoff = false)
+                return null
+            }
+            when (e.status) {
+                410 -> {
+                    markDetached(null)
+                    reconnectDetached(bypassBackoff = false)
+                    return null
+                }
+                401, 403, 404 -> {
+                    stopLive()
+                    handleRejectedSession(thenLogin = true)
+                    return null
+                }
+            }
+            throw e
+        }
+    }
+
+    /**
+     * `event: disconnected` on the live stream: the gap row the since path
+     * uses, the banner, then one re-login. Game lines are not rewritten.
+     */
+    private fun noteStreamDisconnected(event: SseEvent.Disconnected) {
+        if (event.disconnectedAt == null) noteDisconnect()
+        if (lines.isNotEmpty()) lines = applyingDisconnectSeparator(lines, lastSeq, event.disconnectedAt)
+        markDetached(event.message)
+        scope.launch { reconnectDetached(bypassBackoff = false) }
+    }
+
+    /**
+     * Where a login left the character when `menu` and `state` were absent.
+     * Only the lines this login returned are read; the pre-restart scrollback
+     * still has in-game prompts that must not count as playing.
+     */
+    private fun menuFallback(loginLines: List<LineDto>, wasDetached: Boolean, resumed: Boolean?): MenuWhenAbsent {
+        inferredMenu(loginLines)?.let { return it }
+        // A detached reconnect with no flags is the combined restart: the menu.
+        if (wasDetached) return MenuWhenAbsent.Menu
+        return if (resumed == true) MenuWhenAbsent.Playing else MenuWhenAbsent.Menu
+    }
+
+    /** Last matching line wins: `Make your choice:` is the menu; a prompt or the entry echo is playing. */
+    private fun inferredMenu(source: List<LineDto>): MenuWhenAbsent? {
+        var decision: MenuWhenAbsent? = null
+        for (line in source) {
+            if (!line.isServerLine) continue
+            for (part in Ansi.strip(line.text).split('\n')) {
+                val plain = part.trim()
+                if (plain.isEmpty()) continue
+                when {
+                    plain.contains("make your choice", ignoreCase = true) -> decision = MenuWhenAbsent.Menu
+                    plain.contains("into the game.", ignoreCase = true) -> decision = MenuWhenAbsent.Playing
+                    PLAYING_PROMPT.containsMatchIn(plain) -> decision = MenuWhenAbsent.Playing
+                }
+            }
+        }
+        return decision
     }
 
     private fun arrivalAnnouncement(who: String, resumed: Boolean?): String = when {
@@ -2776,6 +3151,17 @@ class ImSessionManager(
     }
 
     companion object {
+        /** Longest wait between automatic re-logins of a detached session. */
+        private const val RECONNECT_BACKOFF_MAX_MS = 30_000L
+
+        /** `state` values that mean the MUD is not attached. */
+        private val DEAD_STATES = setOf("disconnected", "closed", "detached", "dead")
+
+        /** An HMV prompt, `<12h 34m 56v`: the reader is in the game. */
+        private val PLAYING_PROMPT = Regex("""<\s*-?\d+h\s+-?\d+m\s+-?\d+v""")
+
+        private const val NOT_CONNECTED_COPY = "Not connected to the game."
+
         /** How long each delete step waits for the game's answer. */
         private const val DELETE_STEP_TIMEOUT_MS = 15_000L
 

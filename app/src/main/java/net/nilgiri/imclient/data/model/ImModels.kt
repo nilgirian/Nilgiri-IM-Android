@@ -134,6 +134,11 @@ data class SinceResponse(
     val menu: Boolean?,
     /** `menu` or `playing` when the server sends it beside `menu`. */
     val state: String?,
+    /**
+     * imserver PR #203: false when the MUD socket is not attached (a restored
+     * session after a restart). Null from servers that do not send it.
+     */
+    val connected: Boolean? = null,
 ) {
     companion object {
         fun parse(json: Json, text: String): SinceResponse? {
@@ -149,6 +154,7 @@ data class SinceResponse(
                 resumed = JsonFields.strictBool(obj, "resumed"),
                 menu = JsonFields.lenientBool(obj, "menu"),
                 state = JsonFields.string(obj, "state"),
+                connected = JsonFields.lenientBool(obj, "connected"),
             )
         }
     }
@@ -394,6 +400,13 @@ data class CreateOption(
 sealed interface SseEvent {
     data class Line(val line: LineDto) : SseEvent
     data class MenuFlags(val menu: Boolean?, val state: String?) : SseEvent
+
+    /**
+     * imserver PR #203: `event: disconnected` (or a `data:` object with
+     * `connected:false` and no `seq`) flushed before a dead session's stream
+     * closes. [message] is the optional server sentence for the banner.
+     */
+    data class Disconnected(val disconnectedAt: Long?, val message: String?) : SseEvent
 }
 
 /** Maximum characters bound to one device, matching the iOS client. */
@@ -414,6 +427,30 @@ object ServerErrors {
     /** `{"error": "..."}` from a body, or null. */
     fun errorField(json: Json, text: String): String? =
         JsonFields.parseObject(json, text)?.let { JsonFields.string(it, "error") }
+
+    /** The `message` beside `error`, when the server sent one. */
+    fun messageField(json: Json, text: String): String? =
+        JsonFields.parseObject(json, text)?.let { JsonFields.string(it, "message") }
+            ?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * `403 {"error":"wizlocked","message":…}` (imserver PR #203): the server's
+     * sentence with ANSI and CR removed, or null for any other body. Never an outage.
+     */
+    fun wizlockMessage(json: Json, text: String): String? {
+        val obj = JsonFields.parseObject(json, text) ?: return null
+        val error = JsonFields.string(obj, "error")?.trim().orEmpty()
+        if (!error.equals("wizlocked", ignoreCase = true)) return null
+        val message = JsonFields.string(obj, "message")?.let { bannerText(it) }
+        return message ?: "The game is wizlocked."
+    }
+
+    /** Banner copy from a server sentence: ANSI and CR off, trimmed; null when empty. */
+    fun bannerText(raw: String?): String? {
+        if (raw == null) return null
+        val plain = net.nilgiri.imclient.ui.terminal.Ansi.strip(raw.replace("\r\n", "\n").replace("\r", "")).trim()
+        return plain.ifEmpty { null }
+    }
 
     private val missingCharacterPhrases = listOf(
         "does not exist",
