@@ -33,18 +33,18 @@ val hasReleaseSigning = releaseStoreFile != null &&
         !keystoreProperties.getProperty(it).isNullOrBlank()
     }
 if (!hasReleaseSigning) {
-    logger.lifecycle("keystore.properties missing or incomplete: release APK will be unsigned.")
+    logger.lifecycle("keystore.properties missing or incomplete: release APK/AAB will be unsigned.")
 }
 
 android {
     namespace = "net.nilgiri.imclient"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "net.nilgiri.imclient"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
+        targetSdk = 36
+        versionCode = 2
         versionName = "0.1.0"
     }
 

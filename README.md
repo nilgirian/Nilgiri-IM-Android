@@ -19,15 +19,15 @@ SDK levels for this project:
 | Level | Value | Why |
 | --- | --- | --- |
 | `minSdk` | 26 (Android 8.0) | Covers the Tab M8 (API 30) and reasonably old phones |
-| `targetSdk` | 35 | Requested project target |
-| `compileSdk` | 35 | Same, so the first sync stays on API 35 |
+| `targetSdk` | 36 | Play Console closed testing requires a target of at least 36 |
+| `compileSdk` | 36 | Matches the target; AGP 8.13.2 supports API 36 (and 36.1) |
 
-Compose BOM is pinned to `2026.06.01`. Compose 1.12 / BOM `2026.08.00` and later require `compileSdk` 37 and AGP 9.1+. Raising compileSdk later is a coordinated version bump, not a runtime change for the Tab M8.
+Compose BOM is pinned to `2026.06.01`. Compose 1.12 / BOM `2026.08.00` and later require `compileSdk` 37 and AGP 9.1+. Raising compileSdk to 37 later is a coordinated version bump (AGP 9.1+ and a newer Compose BOM), not a runtime change for the Tab M8.
 
 ## Building
 
 - Android Studio (recommended) or the Gradle wrapper, with JDK 17
-- Android SDK 35 installed in the IDE. The code is written on a machine without the Android SDK: every source file is compile-checked with Kotlin 2.2.21 against the Compose 1.11.4 / Material 3 1.4.0 artifacts from BOM `2026.06.01` plus Android API stand-ins, but the first full Gradle build happens in Android Studio
+- Android SDK 36 installed in the IDE (SDK Platform 36). The first Android Studio sync after this bump may offer to install it. Source files can also be compile-checked with Kotlin 2.2.21 against the Compose 1.11.4 / Material 3 1.4.0 artifacts from BOM `2026.06.01` plus Android API stand-ins
 - Open this folder, let Gradle sync, and run the `app` configuration on an emulator or a device
 
 ### Push notifications (FCM)
@@ -47,7 +47,7 @@ On Android 13+ the app asks once for the notification permission after the first
 
 ### Signed release APK (no Android Studio)
 
-Release signing reads a gitignored `keystore.properties` at the repo root. Without it `assembleRelease` still builds, but unsigned, and debug builds never need it.
+Release signing reads a gitignored `keystore.properties` at the repo root. Without it `assembleRelease` and `bundleRelease` still build, but unsigned, and debug builds never need it. Play Console uploads must be signed, so fill this in before `./gradlew bundleRelease`.
 
 1. Create a keystore once (keep it and its passwords somewhere safe; losing it means a new install can't update the old one):
 
@@ -67,6 +67,13 @@ cp keystore.properties.example keystore.properties
 ```bash
 ./gradlew assembleRelease
 adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+For a Play Console upload (closed testing), build the signed App Bundle instead:
+
+```bash
+./gradlew bundleRelease
+# app/build/outputs/bundle/release/app-release.aab
 ```
 
 `keystore.properties`, `*.jks`, and `*.keystore` are in `.gitignore`, so the key and passwords never enter git. A debug build installed from Android Studio is signed with a different key: uninstall it before installing the release APK (and vice versa).

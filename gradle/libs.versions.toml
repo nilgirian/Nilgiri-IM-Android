@@ -1,6 +1,6 @@
 [versions]
-# Pinned to stay on compileSdk 35 (the brief's target). Compose BOM 2026.08+
-# requires compileSdk 37 and AGP 9.1+. Bump these together later if desired.
+# Pinned because Compose BOM 2026.08+ requires compileSdk 37 and AGP 9.1+.
+# compileSdk/targetSdk 36 is supported by this BOM and by AGP 8.13.2.
 agp = "8.13.2"
 kotlin = "2.2.21"
 composeBom = "2026.06.01"
