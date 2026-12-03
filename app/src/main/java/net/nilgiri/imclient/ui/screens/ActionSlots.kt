@@ -869,7 +869,8 @@ fun HotButtonStack(
                     modifier = Modifier
                         .size(side.dp)
                         .clip(shape)
-                        .background(ChromeBar.copy(alpha = 0.5f))
+                        // iOS `Chrome.hotButtonBarOpacity` (PR #195): a quarter under the 0.5 bar frost.
+                        .background(ChromeBar.copy(alpha = 0.375f))
                         .background(button.color.playPlate)
                         .clickable(role = Role.Button) {
                             if (command == null) return@clickable

@@ -33,8 +33,12 @@ enum class ShortcutColor(val id: String, val spokenName: String, private val rgb
     /** Hot-button plate in the card. White is the 12 % wash. */
     val menuPlate: Color get() = if (this == White) Color.White.copy(alpha = 0.12f) else label.copy(alpha = 0.55f)
 
-    /** Play-screen plate. White is the shared compass wash (0.20). */
-    val playPlate: Color get() = if (this == White) Color.White.copy(alpha = 0.20f) else label.copy(alpha = 0.55f)
+    /**
+     * Play-screen plate (iOS PR #195). White is 0.15, a quarter under the
+     * compass wash (0.20). A coloured plate is 0.41, a quarter under the
+     * 0.55 menu wash. The press flash is unchanged.
+     */
+    val playPlate: Color get() = if (this == White) Color.White.copy(alpha = 0.15f) else label.copy(alpha = 0.41f)
 
     /** Press flash. White is the shared 0.42 flash, so a white button lights like a compass letter. */
     val playFlash: Color get() = if (this == White) Color.White.copy(alpha = 0.42f) else label.copy(alpha = 0.85f)
