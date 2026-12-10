@@ -29,7 +29,9 @@ import net.nilgiri.imclient.data.game.CommunicationCommand
 import net.nilgiri.imclient.data.game.HmvPrompt
 import net.nilgiri.imclient.data.game.RoomExitListing
 import net.nilgiri.imclient.data.game.RoomExitScan
+import net.nilgiri.imclient.data.local.CharacterPreferences
 import net.nilgiri.imclient.data.local.NetworkMonitor
+import net.nilgiri.imclient.data.local.PlaySwitch
 import net.nilgiri.imclient.data.local.SessionSecrets
 import net.nilgiri.imclient.data.local.SessionStore
 import net.nilgiri.imclient.data.model.CreateLogSection
@@ -79,6 +81,7 @@ class ImSessionManager(
 
     /** Per-character `/prefs` sync (iOS PR #189). The UI reloads on [PrefsSync.applied]. */
     val prefsSync = PrefsSync(context, api, scope)
+    private val playSwitches = CharacterPreferences(context)
 
     private val _state = MutableStateFlow(SessionUiState())
     val state: StateFlow<SessionUiState> = _state.asStateFlow()
@@ -2598,7 +2601,7 @@ class ImSessionManager(
             canonicalReader.note(line.text, canonicalOwner())
             if (line.seq > maxSeq) maxSeq = line.seq
             val shownLine = presentable(line, live = false, adoptDeath = false) ?: continue
-            exitScan.consume(shownLine.text)
+            exitScan.consume(textForExitScan(line, shownLine))
             shown.add(shownLine)
         }
         noteRoomExits()
@@ -2629,7 +2632,7 @@ class ImSessionManager(
             }
             val shownLine = presentable(line, live = fresh, adoptDeath = fresh && adoptDeath) ?: continue
             if (fresh) {
-                exitScan.consume(shownLine.text)
+                exitScan.consume(textForExitScan(line, shownLine))
                 next.add(shownLine)
             }
         }
@@ -2725,10 +2728,25 @@ class ImSessionManager(
         }
         noteDeath(line, live, stripped.vitals, adoptDeath)
         noteProgress(stripped.text, live)
+        // iOS PR #215: with Show HMV in scrollback on, the prompt stays, with a
+        // break after it when more text shares the line. Off drops it.
+        if (stripped.vitals != null && showsHmvInScrollback()) {
+            if (stripped.text.isEmpty()) return line
+            val kept = HmvPrompt.keepingPrompt(line.text)
+            return if (kept == line.text) line else line.copy(text = kept)
+        }
         if (stripped.text.isEmpty()) return null
         if (stripped.text == line.text) return line
         return line.copy(text = stripped.text)
     }
+
+    /** Off by default; a missing key is off and is not written. */
+    private fun showsHmvInScrollback(): Boolean =
+        playSwitches.isOn(character, PlaySwitch.ShowHmvInScrollback)
+
+    /** Exits are read with the prompt removed, whether or not the log keeps it. */
+    private fun textForExitScan(line: LineDto, shown: LineDto): String =
+        if (showsHmvInScrollback()) HmvPrompt.strip(line.text).text else shown.text
 
     /** A dead prompt is current only for a live batch. A living one replaces the header. */
     private fun adoptingHeaderPrompt(found: HmvPrompt.Vitals, adoptDeath: Boolean): HmvPrompt.Vitals? {

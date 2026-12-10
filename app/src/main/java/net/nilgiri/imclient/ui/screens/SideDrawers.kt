@@ -354,6 +354,9 @@ fun KeyboardSettingsDrawer(
             SettingSwitch("Matrix Mode", settings.matrixMode, ink) {
                 onSettingChange(PlaySwitch.MatrixMode, it)
             }
+            SettingSwitch("Show HMV in scrollback", settings.showHmvInScrollback, ink) {
+                onSettingChange(PlaySwitch.ShowHmvInScrollback, it)
+            }
             SettingSwitch("Hide hot button labels", settings.hideHotButtonLabels, ink) {
                 onSettingChange(PlaySwitch.HideHotButtonLabels, it)
             }

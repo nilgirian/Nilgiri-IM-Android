@@ -21,6 +21,8 @@ data class PlaySettings(
     val showActionHelp: Boolean = true,
     /** Green display palette. Strings are never changed. */
     val matrixMode: Boolean = false,
+    /** HMV prompts stay in new scrollback lines (iOS PR #215). Off by default. */
+    val showHmvInScrollback: Boolean = false,
     /** Say only (iOS PR #213): Send is hidden; Return and Say both send as say. */
     val sayOnly: Boolean = false,
     /** Command-field autocorrect and suggestions (iOS PR #213, Android #4). Off by default. */
@@ -40,6 +42,7 @@ enum class PlaySwitch(val base: String) {
     KeepLastCommand("im.keepLastCommand"),
     ShowActionHelp("im.showActionHelp"),
     MatrixMode("im.matrixMode"),
+    ShowHmvInScrollback("im.showHMVInScrollback"),
     SayOnly("im.sayOnly"),
     Autocorrect("im.autocorrect"),
     LargeStatusLine("im.largeStatusLine"),
@@ -63,6 +66,12 @@ class CharacterPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
 
+    /** One switch for [character]; a missing key is [fallback] and is not written. */
+    fun isOn(character: String?, switch: PlaySwitch, fallback: Boolean = false): Boolean {
+        val key = SessionStore.scoped(switch.base, character)
+        return if (prefs.contains(key)) prefs.getBoolean(key, fallback) else fallback
+    }
+
     fun load(character: String?, phone: Boolean): PlaySettings {
         fun read(switch: PlaySwitch, fallback: Boolean): Boolean {
             val key = SessionStore.scoped(switch.base, character)
@@ -75,6 +84,7 @@ class CharacterPreferences(context: Context) {
             keepLastCommand = read(PlaySwitch.KeepLastCommand, false),
             showActionHelp = read(PlaySwitch.ShowActionHelp, true),
             matrixMode = read(PlaySwitch.MatrixMode, false),
+            showHmvInScrollback = read(PlaySwitch.ShowHmvInScrollback, false),
             sayOnly = read(PlaySwitch.SayOnly, false),
             autocorrect = read(PlaySwitch.Autocorrect, false),
             largeStatusLine = read(PlaySwitch.LargeStatusLine, false),
@@ -91,6 +101,7 @@ class CharacterPreferences(context: Context) {
             PlaySwitch.KeepLastCommand -> settings.copy(keepLastCommand = value)
             PlaySwitch.ShowActionHelp -> settings.copy(showActionHelp = value)
             PlaySwitch.MatrixMode -> settings.copy(matrixMode = value)
+            PlaySwitch.ShowHmvInScrollback -> settings.copy(showHmvInScrollback = value)
             PlaySwitch.SayOnly -> settings.copy(sayOnly = value)
             PlaySwitch.Autocorrect -> settings.copy(autocorrect = value)
             PlaySwitch.LargeStatusLine -> settings.copy(largeStatusLine = value)

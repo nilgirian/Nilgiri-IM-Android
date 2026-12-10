@@ -125,6 +125,60 @@ object HmvPrompt {
         return Stripped("", vitals)
     }
 
+    /**
+     * Show HMV in scrollback (iOS PR #215): the line with each prompt left in
+     * place, and a newline after a prompt that shares its line with more
+     * text. A prompt at the end of the line, or already followed by a
+     * newline, gets no second break. Spaces, tabs, a bare CR and colour codes
+     * between `>` and that text stay where they were.
+     */
+    fun keepingPrompt(raw: String): String {
+        val (plain, map) = strippingAnsi(raw)
+        if (plain.isEmpty()) return raw
+        val breaks = ArrayList<Int>()
+        for (match in promptExpression.findAll(plain)) {
+            val end = match.range.last + 1
+            if (end <= 0 || end > plain.length) continue
+            val breakAt = followingTextStart(map[end - 1] + 1, raw) ?: continue
+            breaks.add(breakAt)
+        }
+        if (breaks.isEmpty()) return raw
+        val out = StringBuilder(raw.length + breaks.size)
+        var cursor = 0
+        for (point in breaks) {
+            if (point < cursor || point > raw.length) continue
+            out.append(raw, cursor, point).append('\n')
+            cursor = point
+        }
+        if (cursor < raw.length) out.append(raw, cursor, raw.length)
+        return out.toString()
+    }
+
+    /** Where text after a prompt starts on the prompt's own line, else null. */
+    private fun followingTextStart(start: Int, raw: String): Int? {
+        var index = start
+        while (index < raw.length) {
+            val c = raw[index]
+            if (c == ' ' || c == '\t' || c == '\r') {
+                index++
+                continue
+            }
+            if (c == '\u001B' && index + 1 < raw.length && raw[index + 1] == '[') {
+                var cursor = index + 2
+                while (cursor < raw.length) {
+                    val k = raw[cursor]
+                    cursor++
+                    if (k.isLetter()) break
+                }
+                index = cursor
+                continue
+            }
+            if (c == '\n') return null
+            return index
+        }
+        return null
+    }
+
     /** `Sorry, you are dead.` and `You are DEAD!!`, as the whole line. */
     fun announcesDeath(raw: String): Boolean {
         var folded = strippingAnsi(raw).first.trim().lowercase()
