@@ -17,8 +17,6 @@ data class PlaySettings(
     val hideHotButtonLabels: Boolean = false,
     /** Grey placeholder of the last command; Send on an empty field repeats it (PR #181). */
     val keepLastCommand: Boolean = false,
-    /** "Double tap to edit" under Actions. Missing key leaves it showing. */
-    val showActionHelp: Boolean = true,
     /** Green display palette. Strings are never changed. */
     val matrixMode: Boolean = false,
     /** QUICK REFERENCE chip on the log (iOS PR #217). Missing key leaves it showing. */
@@ -43,7 +41,6 @@ enum class PlaySwitch(val base: String) {
     HideHotButtonLabels("im.hideHotButtonLabels"),
     KeepLastCommand("im.keepLastCommand"),
     ShowQuickReference("im.showQuickReference"),
-    ShowActionHelp("im.showActionHelp"),
     MatrixMode("im.matrixMode"),
     ShowHmvInScrollback("im.showHMVInScrollback"),
     SayOnly("im.sayOnly"),
@@ -86,7 +83,6 @@ class CharacterPreferences(context: Context) {
             hideHotButtonLabels = read(PlaySwitch.HideHotButtonLabels, false),
             keepLastCommand = read(PlaySwitch.KeepLastCommand, false),
             showQuickReference = read(PlaySwitch.ShowQuickReference, true),
-            showActionHelp = read(PlaySwitch.ShowActionHelp, true),
             matrixMode = read(PlaySwitch.MatrixMode, false),
             showHmvInScrollback = read(PlaySwitch.ShowHmvInScrollback, false),
             sayOnly = read(PlaySwitch.SayOnly, false),
@@ -104,7 +100,6 @@ class CharacterPreferences(context: Context) {
             PlaySwitch.HideHotButtonLabels -> settings.copy(hideHotButtonLabels = value)
             PlaySwitch.KeepLastCommand -> settings.copy(keepLastCommand = value)
             PlaySwitch.ShowQuickReference -> settings.copy(showQuickReference = value)
-            PlaySwitch.ShowActionHelp -> settings.copy(showActionHelp = value)
             PlaySwitch.MatrixMode -> settings.copy(matrixMode = value)
             PlaySwitch.ShowHmvInScrollback -> settings.copy(showHmvInScrollback = value)
             PlaySwitch.SayOnly -> settings.copy(sayOnly = value)

@@ -366,9 +366,6 @@ fun KeyboardSettingsDrawer(
             SettingSwitch("Keep last command", settings.keepLastCommand, ink) {
                 onSettingChange(PlaySwitch.KeepLastCommand, it)
             }
-            SettingSwitch("Show action help", settings.showActionHelp, ink) {
-                onSettingChange(PlaySwitch.ShowActionHelp, it)
-            }
             SettingSwitch("Say only (hide Send)", settings.sayOnly, ink) {
                 onSettingChange(PlaySwitch.SayOnly, it)
             }

@@ -379,7 +379,6 @@ fun TranscriptScreen(
         ActionSlotsDrawer(
             state = actionDrawer,
             menu = menu,
-            showActionHelp = settings.showActionHelp,
             hilitedWord = hilitedWord,
             onOpenChange = {},
             onSend = sendShortcut,

@@ -135,7 +135,6 @@ private data class HeldDrag(
 fun ActionSlotsDrawer(
     state: EdgeDrawerState,
     menu: ActionMenuStore,
-    showActionHelp: Boolean,
     hilitedWord: String?,
     onOpenChange: (Boolean) -> Unit,
     onSend: (String) -> Unit,
@@ -366,14 +365,6 @@ fun ActionSlotsDrawer(
                                     )
                                 }
                             }
-                        }
-                        if (showActionHelp) {
-                            Text(
-                                "Double tap to edit",
-                                fontFamily = TerminalFont,
-                                fontSize = 12.sp,
-                                color = titleInk,
-                            )
                         }
                     }
                     Column(Modifier.fillMaxWidth().heightIn(min = ROW_STRIDE)) {
