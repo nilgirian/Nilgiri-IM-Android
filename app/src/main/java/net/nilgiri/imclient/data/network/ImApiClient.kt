@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import net.nilgiri.imclient.BuildConfig
 import net.nilgiri.imclient.data.model.JsonFields
 import net.nilgiri.imclient.data.model.LineDto
 import net.nilgiri.imclient.data.model.ServerErrors
@@ -74,11 +75,12 @@ class ImApiClient(
     suspend fun login(body: JsonObject): HttpResult =
         execute(http, post(ImServer.url(ImServer.Paths.LOGIN), body, bearer = null))
 
-    /** `POST /v1/create` with `{name, email}`. */
+    /** `POST /v1/create` with `{name, email, appVersion}` (appVersion: iOS PR #220). */
     suspend fun createStart(name: String, email: String): HttpResult {
         val body = buildJsonObject {
             put("name", name)
             put("email", email)
+            put("appVersion", BuildConfig.VERSION_NAME)
         }
         return execute(http, post(ImServer.url(ImServer.Paths.CREATE), body, bearer = null))
     }

@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import net.nilgiri.imclient.BuildConfig
 import net.nilgiri.imclient.data.game.CanonicalNameReader
 import net.nilgiri.imclient.data.game.CommunicationCommand
 import net.nilgiri.imclient.data.game.HmvPrompt
@@ -369,6 +370,15 @@ class ImSessionManager(
         scope.launch { loginInternal() }
     }
 
+    /** OK on the version notice. The session is already open; this does not log out. */
+    fun acknowledgeUpdateMessage() = ui { copy(updateMessage = null) }
+
+    /** One notice per successful login or creation. Blank or missing hides it. */
+    private fun noteUpdateMessage(message: String?) {
+        val trimmed = message?.trim().orEmpty()
+        ui { copy(updateMessage = trimmed.ifEmpty { null }) }
+    }
+
     /** OK on the outage alert. The token and session id stay so a later retry can resume. */
     fun acknowledgeOutage() {
         if (suppressOutageDismiss) {
@@ -641,6 +651,8 @@ class ImSessionManager(
             put("color", true)
             put("multi", true)
             put("active", true)
+            // iOS PR #220: the server may answer with an updateMessage.
+            put("appVersion", BuildConfig.VERSION_NAME)
             // FCM token already known: bind it at login (imserver PR #204).
             PushRegistration.currentToken()?.let { device ->
                 put("deviceToken", device)
@@ -808,6 +820,7 @@ class ImSessionManager(
         endReentry()
         persistAccount()
         if (switching) resetServerBadge()
+        noteUpdateMessage(login.updateMessage)
         settleAfterResume(arrivalAnnouncement(login.character, login.resumed))
         flushPushRegistration()
     }
@@ -1886,6 +1899,7 @@ class ImSessionManager(
         endReentry()
         persistAccount()
         if (switching) resetServerBadge()
+        noteUpdateMessage(login.updateMessage)
         settleAfterResume(arrivalAnnouncement(nextCharacter, login.resumed))
         flushPushRegistration()
     }

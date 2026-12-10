@@ -76,6 +76,12 @@ data class SessionUiState(
      * deletion confirmation. Null hides it.
      */
     val notice: String? = null,
+    /**
+     * Server sentence from a successful login or creation when this build's
+     * version differs (iOS PR #220). Shown once in an OK alert; null hides
+     * it. It never holds up or refuses the session.
+     */
+    val updateMessage: String? = null,
     val parked: Boolean = false,
     /** Transcript rows: server lines plus local disconnect separators. */
     val lines: List<LineDto> = emptyList(),

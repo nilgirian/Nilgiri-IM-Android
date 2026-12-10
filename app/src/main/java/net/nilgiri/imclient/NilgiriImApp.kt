@@ -128,6 +128,18 @@ fun NilgiriImApp(
             )
         }
 
+        // iOS PR #220: version notice after login or creation. OK only.
+        val updateMessage = state.updateMessage
+        if (updateMessage != null) {
+            AlertDialog(
+                onDismissRequest = { session.acknowledgeUpdateMessage() },
+                title = { Text(updateMessage) },
+                confirmButton = {
+                    TextButton(onClick = { session.acknowledgeUpdateMessage() }) { Text("OK") }
+                },
+            )
+        }
+
         val outage = state.outage
         if (outage != null) {
             AlertDialog(

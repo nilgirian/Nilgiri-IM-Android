@@ -88,6 +88,11 @@ data class LoginResponse(
     val deviceCount: Int?,
     /** Server cap. The app also refuses a seventh character locally. */
     val deviceLimit: Int?,
+    /**
+     * Sentence when this build differs from the published version (imserver
+     * PR #298, iOS PR #220). Older servers omit it; a non-string is ignored.
+     */
+    val updateMessage: String? = null,
 ) {
     companion object {
         fun parse(json: Json, obj: JsonObject): LoginResponse? {
@@ -114,6 +119,7 @@ data class LoginResponse(
                 deviceBound = JsonFields.lenientBool(obj, "deviceBound"),
                 deviceCount = JsonFields.count(obj, "deviceCount"),
                 deviceLimit = JsonFields.count(obj, "deviceLimit"),
+                updateMessage = JsonFields.string(obj, "updateMessage"),
             )
         }
 
