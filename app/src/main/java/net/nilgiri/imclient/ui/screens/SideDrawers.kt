@@ -302,6 +302,8 @@ private const val REPORT_ISSUES_URL = "https://github.com/nilgirian/Nilgiri-IM-A
 private const val ULTIMATE_BEGINNERS_GUIDE_URL = "https://nilgiri.net/nilgiri/ultimate-beginners-guide"
 private const val NEWBIE_GUIDE_URL = "https://nilgiri.net/nilgiri/newbie-strategy"
 private const val ABOUT_URL = "https://nilgiri.net/nilgiri/im_client"
+private const val GOSSIP_URL = "https://nilgiri.net/gossip/"
+private const val RANK_URL = "https://nilgiri.net/rank/"
 
 /**
  * Left-edge card, port of iOS `KeyboardSettingsDrawer`: the keyboard
@@ -366,6 +368,8 @@ fun KeyboardSettingsDrawer(
                 InfoLink("Ultimate Beginner's Guide", ink) { uriHandler.openUri(ULTIMATE_BEGINNERS_GUIDE_URL) }
                 InfoLink("Newbie guide", ink) { uriHandler.openUri(NEWBIE_GUIDE_URL) }
                 InfoLink("About Nilgiri IM", ink) { uriHandler.openUri(ABOUT_URL) }
+                InfoLink("Gossip", ink) { uriHandler.openUri(GOSSIP_URL) }
+                InfoLink("Rank", ink) { uriHandler.openUri(RANK_URL) }
             }
         }
         if (showsUnlink) {
