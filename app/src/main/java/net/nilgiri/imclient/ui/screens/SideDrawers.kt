@@ -351,6 +351,9 @@ fun KeyboardSettingsDrawer(
             SettingSwitch("Hide keyboard in landscape mode", settings.hideKeyboardLandscape, ink) {
                 onSettingChange(PlaySwitch.HideKeyboardLandscape, it)
             }
+            SettingSwitch("Show quick reference button", settings.showQuickReference, ink) {
+                onSettingChange(PlaySwitch.ShowQuickReference, it)
+            }
             SettingSwitch("Matrix Mode", settings.matrixMode, ink) {
                 onSettingChange(PlaySwitch.MatrixMode, it)
             }

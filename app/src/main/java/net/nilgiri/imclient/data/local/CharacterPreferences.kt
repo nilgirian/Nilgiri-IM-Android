@@ -21,6 +21,8 @@ data class PlaySettings(
     val showActionHelp: Boolean = true,
     /** Green display palette. Strings are never changed. */
     val matrixMode: Boolean = false,
+    /** QUICK REFERENCE chip on the log (iOS PR #217). Missing key leaves it showing. */
+    val showQuickReference: Boolean = true,
     /** HMV prompts stay in new scrollback lines (iOS PR #215). Off by default. */
     val showHmvInScrollback: Boolean = false,
     /** Say only (iOS PR #213): Send is hidden; Return and Say both send as say. */
@@ -40,6 +42,7 @@ enum class PlaySwitch(val base: String) {
     HideKeyboardLandscape("im.hideKeyboardLandscape"),
     HideHotButtonLabels("im.hideHotButtonLabels"),
     KeepLastCommand("im.keepLastCommand"),
+    ShowQuickReference("im.showQuickReference"),
     ShowActionHelp("im.showActionHelp"),
     MatrixMode("im.matrixMode"),
     ShowHmvInScrollback("im.showHMVInScrollback"),
@@ -82,6 +85,7 @@ class CharacterPreferences(context: Context) {
             hideKeyboardLandscape = read(PlaySwitch.HideKeyboardLandscape, phone),
             hideHotButtonLabels = read(PlaySwitch.HideHotButtonLabels, false),
             keepLastCommand = read(PlaySwitch.KeepLastCommand, false),
+            showQuickReference = read(PlaySwitch.ShowQuickReference, true),
             showActionHelp = read(PlaySwitch.ShowActionHelp, true),
             matrixMode = read(PlaySwitch.MatrixMode, false),
             showHmvInScrollback = read(PlaySwitch.ShowHmvInScrollback, false),
@@ -99,6 +103,7 @@ class CharacterPreferences(context: Context) {
             PlaySwitch.HideKeyboardLandscape -> settings.copy(hideKeyboardLandscape = value)
             PlaySwitch.HideHotButtonLabels -> settings.copy(hideHotButtonLabels = value)
             PlaySwitch.KeepLastCommand -> settings.copy(keepLastCommand = value)
+            PlaySwitch.ShowQuickReference -> settings.copy(showQuickReference = value)
             PlaySwitch.ShowActionHelp -> settings.copy(showActionHelp = value)
             PlaySwitch.MatrixMode -> settings.copy(matrixMode = value)
             PlaySwitch.ShowHmvInScrollback -> settings.copy(showHmvInScrollback = value)

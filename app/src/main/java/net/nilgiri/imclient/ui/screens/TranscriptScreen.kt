@@ -199,8 +199,10 @@ fun TranscriptScreen(
     // the welcome menu holds the command field's keyboard back. Otherwise the
     // switch for this orientation decides: on drops the keyboard, off brings
     // it up again (after a rotation, a moved switch, or a closed card).
+    // iOS PR #217: the quick-reference card holds the keyboard back too.
+    var quickReferenceOpen by remember { mutableStateOf(false) }
     val keyboardPaused = launchSplashVisible || keyboardDrawer.isOpen || actionDrawer.isOpen ||
-        state.characterPickerPresented || inputLocked
+        state.characterPickerPresented || inputLocked || quickReferenceOpen
     LaunchedEffect(keyboardPaused, hidesKeyboard, portrait) {
         when {
             keyboardPaused -> focusManager.clearFocus()
@@ -308,6 +310,17 @@ fun TranscriptScreen(
                             .fillMaxHeight(),
                     )
                 }
+                if (settings.showQuickReference && !launchSplashVisible && !quickReferenceOpen &&
+                    !state.characterPickerPresented
+                ) {
+                    // Just under the name bar; 32 dp in from the right edge, as on iOS.
+                    QuickReferenceButton(
+                        onClick = { quickReferenceOpen = true },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, end = 32.dp),
+                    )
+                }
                 PlayFlashOverlay(
                     deathBannerId = state.deathBannerId,
                     progressPulse = state.progressPulse,
@@ -381,6 +394,9 @@ fun TranscriptScreen(
         )
         if (state.characterPickerPresented) {
             CharacterPickerSheet(state, session)
+        }
+        if (quickReferenceOpen) {
+            QuickReferenceCard(onClose = { quickReferenceOpen = false })
         }
     }
 }
