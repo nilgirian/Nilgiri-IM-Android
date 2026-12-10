@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -149,11 +150,14 @@ private val COMPASS = listOf(
 )
 
 /**
- * Compass row from iOS `ActionPanel`, driven by the last room-exit listing.
- * Before any listing every letter works. Afterwards an unnamed direction is
- * blank and inert, a closed door is grey and inert, a dark exit is outlined
- * and still sends, and a tap lights the plate for a quarter second. The
- * command sent is the direction word.
+ * Compass row from iOS `ActionPanel` (iOS PR #211), driven by the last
+ * room-exit listing. Before any listing every letter works. Afterwards an
+ * open exit shows its letter on the plate; a dark exit (unlit room) is the
+ * outline with no fill and still sends; a closed door is the same outline
+ * with a solid black interior and a grey letter and does not send; a
+ * direction the listing does not name draws no plate and no letter, but
+ * keeps its slot width so the other buttons do not shift. A tap lights the
+ * plate for a quarter second. The command sent is the direction word.
  */
 @Composable
 fun CompassRow(
@@ -164,19 +168,24 @@ fun CompassRow(
 ) {
     val inkRest = TerminalInk.matrix()
     val inkLit = Color.White.matrix()
+    // iOS: the old grey (ink 0.78 at alpha 0.38 over the 0.20 plate) drawn
+    // opaque on black: 0.78 * 0.38 + 0.20 * 0.62 = white 0.4204.
+    val inkClosed = Color(0.4204f, 0.4204f, 0.4204f).matrix()
+    val closedFill = Color.Black
     val lit = remember { mutableStateMapOf<String, Int>() }
     val scope = rememberCoroutineScope()
     Row(modifier.padding(horizontal = 4.dp).padding(top = 4.dp)) {
         COMPASS.forEach { direction ->
             val known = exits != null
             val door = exits?.door(direction.command)
-            val showsLetter = !known || door != null
+            val present = !known || door != null
+            val closed = door == RoomExitListing.Door.Closed
             val usable = !known || door == RoomExitListing.Door.Open || door == RoomExitListing.Door.Dark
             val isLit = usable && lit.containsKey(direction.command)
-            val outlined = door == RoomExitListing.Door.Dark && !isLit
+            val outlined = (door == RoomExitListing.Door.Dark && !isLit) || closed
             val ink = when {
                 isLit -> inkLit
-                door == RoomExitListing.Door.Closed -> inkRest.copy(alpha = 0.38f)
+                closed -> inkClosed
                 else -> inkRest
             }
             val shape = RoundedCornerShape(8.dp)
@@ -186,13 +195,16 @@ fun CompassRow(
                     .weight(1f)
                     .padding(3.dp)
                     .then(
-                        if (outlined) {
-                            Modifier.border(BorderStroke(1.dp, PlateRest), shape)
-                        } else {
-                            Modifier.background(if (isLit) PlateLit else PlateRest, shape)
+                        when {
+                            !present -> Modifier
+                            closed -> Modifier
+                                .background(closedFill, shape)
+                                .border(BorderStroke(1.dp, PlateRest), shape)
+                            outlined -> Modifier.border(BorderStroke(1.dp, PlateRest), shape)
+                            else -> Modifier.background(if (isLit) PlateLit else PlateRest, shape)
                         },
                     )
-                    .clickable(enabled = usable) {
+                    .clickable(enabled = usable && present) {
                         val token = (lit[direction.command] ?: 0) + 1
                         lit[direction.command] = token
                         scope.launch {
@@ -201,7 +213,13 @@ fun CompassRow(
                         }
                         onSend(direction.command)
                     }
-                    .semantics { contentDescription = direction.command }
+                    .then(
+                        if (present) {
+                            Modifier.semantics { contentDescription = direction.command }
+                        } else {
+                            Modifier.clearAndSetSemantics { }
+                        },
+                    )
                     .padding(vertical = 10.dp),
             ) {
                 Text(
@@ -209,7 +227,7 @@ fun CompassRow(
                     color = ink,
                     fontFamily = TerminalFont,
                     // "Hide hot button labels" hides the letter; the plate still lights.
-                    modifier = Modifier.alpha(if (showsLetter && !hideLabels) 1f else 0f),
+                    modifier = Modifier.alpha(if (present && !hideLabels) 1f else 0f),
                 )
             }
         }
