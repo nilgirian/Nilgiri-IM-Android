@@ -1688,19 +1688,27 @@ class ImSessionManager(
 
     /**
      * Cancel, the creation screen leaving, or the app backgrounding before the
-     * password step. DELETE is fire-and-forget.
+     * password step. DELETE is fire-and-forget. [becauseAppBackgrounded] picks
+     * the sentence that says the player left the app (iOS PR #214, Android #8).
      */
-    fun cancelCharacterCreation() {
+    fun cancelCharacterCreation(becauseAppBackgrounded: Boolean = false) {
         val cid = createCid
         createGeneration += 1
         clearCreationMemory()
-        status = "Character creation cancelled."
+        status = if (becauseAppBackgrounded) {
+            "Character creation was cancelled because you left the app. No character was created. " +
+                "Tap Create new character to start again."
+        } else {
+            "Character creation cancelled. No character was created."
+        }
         if (cid != null) deleteCreation(cid)
     }
 
     /** Backgrounding cancels creation, except the password step: the player has to read the email. */
     fun cancelCharacterCreationIfBackgrounded() {
-        if (current.creating && current.createStep?.isPassword != true) cancelCharacterCreation()
+        if (current.creating && current.createStep?.isPassword != true) {
+            cancelCharacterCreation(becauseAppBackgrounded = true)
+        }
     }
 
     private suspend fun startCreationInternal() {
@@ -1826,17 +1834,18 @@ class ImSessionManager(
                 setCreateCid(cid)
                 val greeting = greetingText(obj["greeting"]) ?: ""
                 ui { copy(createGreeting = greeting) }
-                publishCreateStep(step)
+                publishCreateStep(step, obj)
                 ui { copy(createError = null) }
                 return
             }
             JsonFields.nonBlankString(obj, "cid")?.let { setCreateCid(it) }
             greetingText(obj["greeting"])?.let { g -> ui { copy(createGreeting = g) } }
-            publishCreateStep(step)
+            publishCreateStep(step, obj)
             return
         }
         val message = errorText(obj, http.status)
-        if (phase == CreatePhase.Answer && isAbortError(message)) {
+        // Abort is the raw code; the sentence may already be the server's message.
+        if (phase == CreatePhase.Answer && isAbortError(JsonFields.string(obj, "error").orEmpty())) {
             returnToLogin(message)
             return
         }
@@ -1945,9 +1954,16 @@ class ImSessionManager(
         ui { copy(createLog = emptyList()) }
     }
 
-    /** Every decoded step, including a reroll. An IM server error code is replaced for display. */
-    private fun publishCreateStep(step: CreateStep) {
-        val shown = step.error?.let { step.copy(error = creationErrorCopy(it)) } ?: step
+    /**
+     * Every decoded step, including a reroll. A step error that is an IM
+     * server code is replaced for display; a non-empty `message` beside it
+     * (on the step, else the body) is shown unchanged instead.
+     */
+    private fun publishCreateStep(step: CreateStep, obj: JsonObject) {
+        val source = obj["step"] as? JsonObject ?: obj
+        val shown = step.error?.takeIf { it.isNotEmpty() }?.let {
+            step.copy(error = creationFailureText(source) ?: creationErrorCopy(it))
+        } ?: step
         ui { copy(createStep = shown, createStepSerial = createStepSerial + 1) }
         appendCreateLog(shown)
     }
@@ -1992,9 +2008,8 @@ class ImSessionManager(
         val aborted = statusKey == "aborted" || JsonFields.strictBool(obj, "aborted") == true
         val closed = statusKey == "closed" || JsonFields.strictBool(obj, "closed") == true
         if (!aborted && !closed) return null
-        JsonFields.string(obj, "error")?.takeIf { it.isNotEmpty() }?.let { return creationErrorCopy(it) }
-        if (statusKey == "aborted" || statusKey == "closed") return raw
-        return if (aborted) "aborted" else "closed"
+        creationFailureText(obj)?.let { return it }
+        return creationErrorCopy(if (aborted) "aborted" else "closed")
     }
 
     private fun isAbortError(error: String): Boolean {
@@ -2010,14 +2025,37 @@ class ImSessionManager(
     }
 
     private fun errorText(obj: JsonObject, status: Int): String {
-        JsonFields.string(obj, "error")?.takeIf { it.isNotEmpty() }?.let { return creationErrorCopy(it) }
+        creationFailureText(obj)?.let { return it }
         if (status in 200..299) return "Character creation returned an unexpected response."
         return "Creation failed ($status)"
     }
 
-    /** `exists` means the name is taken. Any other string is shown unchanged. */
-    private fun creationErrorCopy(error: String): String = when {
-        error.trim().equals("exists", ignoreCase = true) -> "That name has already been taken"
+    /** A non-empty server `message` unchanged; otherwise the `error` code as a sentence. */
+    private fun creationFailureText(obj: JsonObject): String? {
+        JsonFields.string(obj, "message")?.takeIf { it.isNotBlank() }?.let { return it }
+        val error = JsonFields.string(obj, "error")?.takeIf { it.isNotEmpty() } ?: return null
+        return creationErrorCopy(error)
+    }
+
+    /**
+     * IM server creation codes as sentences (iOS PR #214, Android #7). Any
+     * other string, including a MUD sentence, is shown unchanged.
+     */
+    private fun creationErrorCopy(error: String): String = when (error.trim().lowercase()) {
+        "short" -> "That name is too short."
+        "long" -> "That name is too long."
+        "nonalpha" -> "Names can only use letters."
+        "registered" -> "That name is being registered. Try another."
+        "banned", "locked" -> "That name can't be used right now."
+        "name" -> "That name was not accepted."
+        "email" -> "That email address is invalid."
+        "exists" -> "That name has already been taken"
+        "aborted" -> "Creation was cancelled."
+        "closed" -> "The game closed the connection."
+        else -> creationErrorFallback(error)
+    }
+
+    private fun creationErrorFallback(error: String): String = when {
         // A deleted name is blocked at QNAME.
         CharacterDeletion.isRetiredName(error) -> CharacterDeletion.RETIRED_NAME
         else -> error

@@ -143,7 +143,12 @@ fun LoginScreen(
             }
             Spacer(Modifier.height(20.dp))
             Text(
-                text = state.status,
+                // iOS PR #214: "No such character" gets a pointer to creation.
+                text = if (state.status.contains("No such character")) {
+                    state.status + "\nCheck the spelling, or tap Create new character to make one."
+                } else {
+                    state.status
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (state.characterMissing) NilgiriError else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth(),
