@@ -1,6 +1,7 @@
 package net.nilgiri.imclient.ui.screens
 
 import android.content.res.Configuration
+import android.view.KeyCharacterMap
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -62,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -207,8 +209,15 @@ fun TranscriptScreen(
             }
         }
     }
-    val afterSend: () -> Unit = {
-        if (hidesKeyboard) {
+    // iOS PR #212 / Android #5: with a hardware keyboard attached (or when
+    // the send came from a physical Return), the field keeps focus even with
+    // the hide switch on, so typing can go on. With none, the switch still
+    // drops the keyboard on send.
+    val configuration = LocalConfiguration.current
+    val hardwareKeyboard = configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
+        configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    val afterSend: (Boolean) -> Unit = { physicalKey ->
+        if (hidesKeyboard && !physicalKey && !hardwareKeyboard) {
             keyboard?.hide()
             focusManager.clearFocus()
         }
@@ -226,6 +235,22 @@ fun TranscriptScreen(
     val sendShortcut: (String) -> Unit = { text ->
         val command = text.trim()
         if (!inputLocked && command.isNotEmpty()) session.sendDirect(command)
+    }
+
+    // iOS PR #212: a hot button's line becomes the grey hint in the command
+    // field, per character (screen memory only). The draft is cleared, the
+    // next keystroke replaces the hint, and Send on an empty field repeats
+    // it. It is not stored as the last command; a typed Send drops it.
+    val hotButtonRecalls = remember { mutableStateMapOf<String, String>() }
+    val recallKey = state.character?.trim()?.lowercase().orEmpty()
+    var clearDraftTick by remember { mutableIntStateOf(0) }
+    val sendHotButton: (String) -> Unit = { text ->
+        val command = text.trim()
+        if (!inputLocked && command.isNotEmpty()) {
+            clearDraftTick++
+            if (recallKey.isNotEmpty()) hotButtonRecalls[recallKey] = command
+            session.sendDirect(command)
+        }
     }
 
     Box(
@@ -270,7 +295,7 @@ fun TranscriptScreen(
                         buttons = menu.buttons,
                         target = hilitedWord,
                         hideLabels = settings.hideHotButtonLabels,
-                        onSend = { button -> ActionShortcut.command(button.text, hilitedWord)?.let(sendShortcut) },
+                        onSend = { button -> ActionShortcut.command(button.text, hilitedWord)?.let(sendHotButton) },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(top = 8.dp, end = 16.dp, bottom = 8.dp)
@@ -322,6 +347,9 @@ fun TranscriptScreen(
                             keepLastCommand = settings.keepLastCommand,
                             focusRequester = commandFocus,
                             afterSend = afterSend,
+                            hotButtonRecall = hotButtonRecalls[recallKey].orEmpty(),
+                            onTypedSend = { if (recallKey.isNotEmpty()) hotButtonRecalls.remove(recallKey) },
+                            clearDraftTick = clearDraftTick,
                         )
                     }
                 }
@@ -965,7 +993,10 @@ private fun CommandBar(
     session: ImSessionManager,
     keepLastCommand: Boolean,
     focusRequester: FocusRequester,
-    afterSend: () -> Unit,
+    afterSend: (physicalKey: Boolean) -> Unit,
+    hotButtonRecall: String,
+    onTypedSend: () -> Unit,
+    clearDraftTick: Int,
 ) {
     val ink = TerminalInk.matrix()
     // The typed line and the recall position belong to the character on screen.
@@ -974,8 +1005,9 @@ private fun CommandBar(
     var historyIndex by rememberSaveable(state.character) { mutableIntStateOf(-1) }
     var draft by rememberSaveable(state.character) { mutableStateOf("") }
     val history = state.commandHistory
-    // Grey placeholder: this character's last line, only while their switch is on.
-    val placeholder = if (keepLastCommand) state.lastCommand else ""
+    // Grey placeholder: the hot-button line just sent (iOS PR #212), else this
+    // character's last line, only while their switch is on.
+    val placeholder = hotButtonRecall.ifEmpty { if (keepLastCommand) state.lastCommand else "" }
 
     fun show(text: String) {
         field = TextFieldValue(text, selection = TextRange(text.length))
@@ -1008,7 +1040,7 @@ private fun CommandBar(
      * (split on `;` again); a separators-only line posts nothing; any other
      * line is remembered for this character, then split and posted.
      */
-    fun send() {
+    fun send(physicalKey: Boolean = false) {
         val typed = field.text.trim()
         historyIndex = -1
         draft = ""
@@ -1016,15 +1048,25 @@ private fun CommandBar(
             if (field.text.isNotEmpty()) show("")
             if (placeholder.isNotEmpty()) {
                 session.submitCommand(placeholder, recordHistory = false)
-                afterSend()
+                afterSend(physicalKey)
             }
             return
         }
         show("")
         if (ImSessionManager.commandPieces(typed).isEmpty()) return
+        onTypedSend()
         session.rememberLastCommand(typed)
         session.submitCommand(typed)
-        afterSend()
+        afterSend(physicalKey)
+    }
+
+    // A hot button clears the draft (iOS PR #212); focus is left alone.
+    LaunchedEffect(clearDraftTick) {
+        if (clearDraftTick > 0) {
+            historyIndex = -1
+            draft = ""
+            if (field.text.isNotEmpty()) show("")
+        }
     }
 
     /**
@@ -1042,7 +1084,7 @@ private fun CommandBar(
         show("")
         session.submitSay(draftLine) { sent ->
             if (sent) {
-                afterSend()
+                afterSend(false)
             } else if (field.text.isEmpty()) {
                 show(draftLine)
             }
@@ -1105,7 +1147,9 @@ private fun CommandBar(
                                 true
                             }
                             Key.Enter, Key.NumPadEnter -> {
-                                send()
+                                // A physical Return keeps the field focused (Android #5).
+                                val device = event.nativeKeyEvent.deviceId
+                                send(physicalKey = device != KeyCharacterMap.VIRTUAL_KEYBOARD)
                                 true
                             }
                             else -> false
@@ -1122,7 +1166,7 @@ private fun CommandBar(
                     tint = if (canSay) iconInk else iconInk.copy(alpha = 0.38f),
                 )
             }
-            IconButton(onClick = ::send, enabled = canSend) {
+            IconButton(onClick = { send() }, enabled = canSend) {
                 Icon(
                     Icons.AutoMirrored.Filled.Send,
                     contentDescription = "Send",
