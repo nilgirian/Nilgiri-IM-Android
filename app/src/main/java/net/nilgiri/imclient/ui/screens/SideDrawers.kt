@@ -299,6 +299,7 @@ private fun Modifier.drawerDrag(state: EdgeDrawerState, sign: Float): Modifier =
     }
 
 private const val REPORT_ISSUES_URL = "https://github.com/nilgirian/Nilgiri-IM-Android/issues/new/choose"
+private const val ULTIMATE_BEGINNERS_GUIDE_URL = "https://nilgiri.net/nilgiri/ultimate-beginners-guide"
 private const val NEWBIE_GUIDE_URL = "https://nilgiri.net/nilgiri/newbie-strategy"
 private const val ABOUT_URL = "https://nilgiri.net/nilgiri/im_client"
 
@@ -362,6 +363,7 @@ fun KeyboardSettingsDrawer(
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 InfoLink("Report issues", ink) { uriHandler.openUri(REPORT_ISSUES_URL) }
+                InfoLink("Ultimate Beginner's Guide", ink) { uriHandler.openUri(ULTIMATE_BEGINNERS_GUIDE_URL) }
                 InfoLink("Newbie guide", ink) { uriHandler.openUri(NEWBIE_GUIDE_URL) }
                 InfoLink("About Nilgiri IM", ink) { uriHandler.openUri(ABOUT_URL) }
             }
