@@ -109,7 +109,7 @@ How the play screen fits the Tab M8 (portrait 800×1280 and landscape 1280×800)
 - The compass row is folded away until an upward swipe on the input bar (or *Show compass* in the ⋮ menu), as on iOS. A downward swipe folds it and drops the keyboard, which gives the log back its height in landscape.
 - The *Hide keyboard in portrait / landscape mode* switches decide whether Send and rotation drop or bring back the keyboard. Tablets default both to off, like iPad.
 
-Memory on 3 GB RAM: each held character keeps at most 4,000 transcript lines and 100 history entries; the ANSI row cache only holds rows currently in the buffer and is dropped when the character or Matrix Mode changes; the splash art is an 800 px WebP in `drawable-nodpi` (about 50 KB on disk, under 3 MB decoded, never density-scaled) and leaves memory once the cover has faded.
+Memory on 3 GB RAM: each held character keeps at most 4,000 transcript lines (past that the oldest server lines drop in one chunk down to 3,500, iOS PR #216, so a busy log is not reshuffled on every line; an append renders only the new rows) and 100 history entries; the ANSI row cache only holds rows currently in the buffer and is dropped when the character or Matrix Mode changes; the splash art is an 800 px WebP in `drawable-nodpi` (about 50 KB on disk, under 3 MB decoded, never density-scaled) and leaves memory once the cover has faded.
 
 ## Package name
 
@@ -193,7 +193,7 @@ JSON `Content-Type` is `application/json`. Authenticated session calls send `Aut
 
 | Method | Path | Body | Notes |
 | --- | --- | --- | --- |
-| `GET` | `/v1/sessions/{id}/since/{seq}` | — | Catch-up. `seq` is `0` when the buffer is empty, otherwise the last line seq. Also polled every 2 seconds as a fallback while live. |
+| `GET` | `/v1/sessions/{id}/since/{seq}` | — | Catch-up. `seq` is `0` when the buffer is empty, otherwise the last line seq. Also polled while live (iOS PR #216): every 2 seconds while the stream is down or the session is detached, about every 30 seconds while the stream body is open (it still clears the push badge and notices a closed session), and once more the moment the stream attaches. |
 | `GET` | `/v1/sessions/{id}/stream` | — | SSE live transcript (see below). |
 | `POST` | `/v1/sessions/{id}/input` | `{text}` | Game command, or welcome-menu choice `1` / `0`. Response may include `menu` / `state` or `{closed:true}`. |
 | `POST` | `/v1/sessions/{id}/password` | `{current, new}` | Welcome-menu password change. Success is `{ok:true}`; failure may include `{error}`. |

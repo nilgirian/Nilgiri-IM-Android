@@ -253,6 +253,14 @@ class ImSessionManager(
     private val canonicalReader = CanonicalNameReader { learnDisplayName(it) }
     private var pollJob: Job? = null
     private var streamJob: Job? = null
+    /**
+     * iOS PR #216: true while the SSE body is open. The since poll then runs
+     * on the 30 s heartbeat instead of every 2 s; it still clears the push
+     * badge and notices a closed session. Each flip bumps the generation,
+     * which wakes the poll for one catch-up.
+     */
+    private var streamAttached = false
+    private val streamGeneration = MutableStateFlow(0)
 
     /**
      * Process is in the foreground. Driven by [onForeground] / [onBackground]
@@ -2489,17 +2497,37 @@ class ImSessionManager(
     private fun startLive() {
         stopLive()
         streamJob = scope.launch { streamLoop() }
-        pollJob = scope.launch {
-            while (isActive) {
-                catchUp()
-                delay(POLL_INTERVAL_MS)
-            }
+        pollJob = scope.launch { pollLive() }
+    }
+
+    /**
+     * iOS PR #216. Every 2 s while the stream is down; about every 30 s while
+     * it is open. When the stream attaches, one extra catch-up covers lines
+     * that landed between the last since and the open body (the stream does
+     * not replay). When it drops, the poll wakes at once and goes back to 2 s.
+     */
+    private suspend fun pollLive() {
+        while (currentCoroutineContext().isActive) {
+            val generation = streamGeneration.value
+            catchUp()
+            if (streamAttached && streamGeneration.value != generation) catchUp()
+            // A detached session keeps the 2 s cadence: its re-login backoff runs from this poll.
+            val interval = if (streamAttached && !isDetached) LIVE_HEARTBEAT_MS else POLL_INTERVAL_MS
+            val waitingOn = streamGeneration.value
+            withTimeoutOrNull(interval) { streamGeneration.first { it != waitingOn } }
         }
+    }
+
+    private fun noteStreamAttached(attached: Boolean) {
+        if (streamAttached == attached) return
+        streamAttached = attached
+        streamGeneration.value += 1
     }
 
     private fun stopLive() {
         // Bump before cancel so a response that already arrived still sees it.
         liveEpoch += 1
+        noteStreamAttached(false)
         streamJob?.cancel()
         pollJob?.cancel()
         streamJob = null
@@ -2526,6 +2554,10 @@ class ImSessionManager(
             try {
                 api.stream(owner, bearer).collect { event ->
                     if (epoch != liveEpoch || sessionId != owner || token == null) return@collect
+                    if (event is SseEvent.Opened) {
+                        noteStreamAttached(true)
+                        return@collect
+                    }
                     if (!receivedAny) {
                         receivedAny = true
                         backoff = STREAM_RETRY_MIN_MS
@@ -2547,6 +2579,7 @@ class ImSessionManager(
                             sawDisconnect = true
                             noteStreamDisconnected(event)
                         }
+                        SseEvent.Opened -> Unit
                     }
                 }
             } catch (e: CancellationException) {
@@ -2554,6 +2587,8 @@ class ImSessionManager(
             } catch (e: Exception) {
                 if (e !is IOException && e !is HttpFailure) throw e
                 if (e is HttpFailure) refused = e.status
+            } finally {
+                if (epoch == liveEpoch) noteStreamAttached(false)
             }
             if (epoch != liveEpoch || sessionId != owner || token == null) return
             // The server said the MUD is gone. The poll and the re-login take
@@ -2619,7 +2654,9 @@ class ImSessionManager(
         animatedScroll: Boolean = false,
     ) {
         val seenSeq = lastSeq
-        val next = ArrayList(lines)
+        // iOS PR #216: collect only the new rows; the scrollback is copied
+        // once, and not at all when nothing new arrived.
+        val added = ArrayList<LineDto>(incoming.size)
         for (line in incoming) {
             // A prompt-only update can reuse a seq the scroll already showed,
             // or a later poll can repeat the death lines. Header changes still
@@ -2633,12 +2670,29 @@ class ImSessionManager(
             val shownLine = presentable(line, live = fresh, adoptDeath = fresh && adoptDeath) ?: continue
             if (fresh) {
                 exitScan.consume(textForExitScan(line, shownLine))
-                next.add(shownLine)
+                added.add(shownLine)
             }
         }
         noteRoomExits()
         commitVitals()
-        publishLines(trimmed(applyingDisconnectSeparator(next, seenSeq, serverDisconnectedAt)), animatedScroll)
+        // A gap row is the only edit that is not "new rows on the end".
+        val gapPending = serverDisconnectedAt != null || store.hasDisconnectMarker(character)
+        if (added.isEmpty() && !gapPending) {
+            persistCursor()
+            return
+        }
+        val next = ArrayList<LineDto>(lines.size + added.size)
+        next.addAll(lines)
+        next.addAll(added)
+        if (gapPending) {
+            publishLines(trimmed(applyingDisconnectSeparator(next, seenSeq, serverDisconnectedAt)), animatedScroll)
+        } else {
+            val published = trimmed(next)
+            // New rows on the end (or a chunk trim) are a change; skip the
+            // element-by-element compare of the whole scrollback.
+            val grew = published.size != lines.size || published.lastOrNull()?.id != lines.lastOrNull()?.id
+            publishLines(published, animatedScroll, knownChanged = grew)
+        }
         persistCursor()
     }
 
@@ -2648,8 +2702,8 @@ class ImSessionManager(
      * (or new lines after one not yet revealed), the reveal is armed in the
      * same update, so the transcript does not snap to the bottom first.
      */
-    private fun publishLines(next: List<LineDto>, animatedScroll: Boolean) {
-        if (next == lines) return
+    private fun publishLines(next: List<LineDto>, animatedScroll: Boolean, knownChanged: Boolean = false) {
+        if (!knownChanged && next == lines) return
         val separatorId = if (animatedScroll) revealSeparatorId(lines, next) else null
         if (separatorId != null && separatorId != current.resumeSeparatorId) {
             ui { copy(lines = next, resumeSeparatorId = separatorId, pendingResumeReveal = true) }
@@ -2951,18 +3005,24 @@ class ImSessionManager(
     private fun heldVitals(owner: String): HmvPrompt.Vitals? =
         held[characterKey(owner)]?.vitals?.takeIf { !it.isDead }
 
+    /**
+     * iOS PR #216: past [MAX_LINES] the oldest server lines drop in one chunk
+     * down to [TRIM_FLOOR_LINES], so the next few hundred appends keep the same
+     * first row instead of shifting the whole list on every line. Separators
+     * stay, in order, and no text is rewritten.
+     */
     private fun trimmed(source: List<LineDto>): List<LineDto> {
         if (source.size <= MAX_LINES) return source
-        val copy = source.toMutableList()
-        var excess = copy.size - MAX_LINES
-        val iterator = copy.iterator()
-        while (excess > 0 && iterator.hasNext()) {
-            if (iterator.next().isServerLine) {
-                iterator.remove()
-                excess--
+        var drop = source.size - TRIM_FLOOR_LINES
+        val kept = ArrayList<LineDto>(TRIM_FLOOR_LINES + 1)
+        for (line in source) {
+            if (drop > 0 && line.isServerLine) {
+                drop--
+                continue
             }
+            kept.add(line)
         }
-        return copy
+        return kept
     }
 
     private fun noteDisconnect() {
@@ -3114,7 +3174,10 @@ class ImSessionManager(
     private fun markDetached(reason: String?) {
         val text = ServerErrors.bannerText(reason)
         val next = text ?: current.detachReason?.takeIf { it.isNotBlank() } ?: DETACHED_REASON
+        val wasDetached = current.detached
         ui { copy(detached = true, detachReason = next) }
+        // Wake a poll sleeping out the 30 s heartbeat so the 2 s cadence resumes.
+        if (!wasDetached && streamAttached) streamGeneration.value += 1
         if (!current.reconnecting) status = next
     }
 
@@ -3402,6 +3465,10 @@ class ImSessionManager(
         /** iOS `trimmed`: the transcript keeps the newest 4000 server lines. */
         const val MAX_LINES = 4000
         const val POLL_INTERVAL_MS = 2_000L
+        /** Since poll while the stream is open (iOS PR #216). */
+        const val LIVE_HEARTBEAT_MS = 30_000L
+        /** A chunk trim past [MAX_LINES] stops here (iOS PR #216). */
+        const val TRIM_FLOOR_LINES = 3_500
         const val STREAM_RETRY_MIN_MS = 1_000L
         const val STREAM_RETRY_MAX_MS = 30_000L
         private const val LIVE_STATUS = "Live. Full transcript while the app is open."

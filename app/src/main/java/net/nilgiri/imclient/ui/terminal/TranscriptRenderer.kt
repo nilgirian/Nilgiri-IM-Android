@@ -43,7 +43,13 @@ class TranscriptRenderer(private val matrix: Boolean = false) {
         val row: TranscriptRow,
     )
 
-    private var entries: Map<String, Entry> = emptyMap()
+    private var entries: HashMap<String, Entry> = HashMap()
+
+    // Last render, for the append fast path (iOS PR #216).
+    private var lastLines: List<LineDto> = emptyList()
+    private var lastRows: List<TranscriptRow> = emptyList()
+    private var lastEnd: AnsiState = AnsiState.Initial
+    private var lastLayout: Triple<Int, Boolean, Int>? = null
 
     fun render(
         lines: List<LineDto>,
@@ -51,51 +57,96 @@ class TranscriptRenderer(private val matrix: Boolean = false) {
         enlargeCommunication: Boolean = false,
         communicationColumns: Int = columns,
     ): List<TranscriptRow> {
+        val layout = Triple(columns, enlargeCommunication, communicationColumns)
+        // iOS PR #216: when the stored rows are the same objects and only new
+        // lines were added, render just the tail instead of rebuilding the
+        // whole id map for every line that arrives.
+        if (layout == lastLayout && isAppendOf(lines)) {
+            val rows = ArrayList<TranscriptRow>(lines.size)
+            rows.addAll(lastRows)
+            var state = lastEnd
+            for (index in lastLines.size until lines.size) {
+                state = renderLine(lines[index], state, columns, enlargeCommunication, communicationColumns, entries, rows)
+            }
+            keepLast(lines, rows, state, layout)
+            return rows
+        }
         val next = HashMap<String, Entry>(lines.size * 2)
         val rows = ArrayList<TranscriptRow>(lines.size)
         var state = AnsiState.Initial
         for (line in lines) {
-            val id = line.id
-            if (line.isSeparator) {
-                val row = (entries[id]?.row as? TranscriptRow.Separator)
-                    ?: TranscriptRow.Separator(id, line.text)
-                next[id] = Entry(0, state, state, columns, false, row)
-                rows.add(row)
-                continue
-            }
-            val signature = line.text.hashCode()
-            val cached = entries[id]?.takeIf { it.signature == signature }
-            // The regex runs once per line text, not on every render.
-            val communication = cached?.communication ?: CommunicationLine.isCommunication(line)
-            val enlarged = communication && enlargeCommunication
-            val lineColumns = if (enlarged) communicationColumns else columns
-            val entry = if (
-                cached != null &&
-                cached.start == state &&
-                cached.columns == lineColumns &&
-                (cached.row as? TranscriptRow.Mud)?.enlarged == enlarged
-            ) {
-                cached
-            } else {
-                val wrap = if (communication) Ansi.Wrap.Communication else Ansi.Wrap.Columns
-                Entry(
-                    signature = signature,
-                    start = state,
-                    end = Ansi.endingState(line.text, state),
-                    columns = lineColumns,
-                    communication = communication,
-                    row = TranscriptRow.Mud(
-                        key = id,
-                        text = ansiAnnotatedString(line.text, lineColumns, state, matrix, wrap),
-                        enlarged = enlarged,
-                    ),
-                )
-            }
-            next[id] = entry
-            rows.add(entry.row)
-            state = entry.end
+            state = renderLine(line, state, columns, enlargeCommunication, communicationColumns, next, rows)
         }
         entries = next
+        keepLast(lines, rows, state, layout)
         return rows
+    }
+
+    private fun keepLast(lines: List<LineDto>, rows: List<TranscriptRow>, end: AnsiState, layout: Triple<Int, Boolean, Int>) {
+        lastLines = lines
+        lastRows = rows
+        lastEnd = end
+        lastLayout = layout
+    }
+
+    /** Same leading row objects as the last render, plus at least one more. */
+    private fun isAppendOf(lines: List<LineDto>): Boolean {
+        val stored = lastLines.size
+        if (stored == 0 || lines.size <= stored) return false
+        for (index in 0 until stored) {
+            if (lines[index] !== lastLines[index]) return false
+        }
+        return true
+    }
+
+    /** Builds (or reuses) one row into [rows] and [into]; returns the colour after it. */
+    private fun renderLine(
+        line: LineDto,
+        state: AnsiState,
+        columns: Int,
+        enlargeCommunication: Boolean,
+        communicationColumns: Int,
+        into: HashMap<String, Entry>,
+        rows: ArrayList<TranscriptRow>,
+    ): AnsiState {
+        val id = line.id
+        if (line.isSeparator) {
+            val row = (entries[id]?.row as? TranscriptRow.Separator)
+                ?: TranscriptRow.Separator(id, line.text)
+            into[id] = Entry(0, state, state, columns, false, row)
+            rows.add(row)
+            return state
+        }
+        val signature = line.text.hashCode()
+        val cached = entries[id]?.takeIf { it.signature == signature }
+        // The regex runs once per line text, not on every render.
+        val communication = cached?.communication ?: CommunicationLine.isCommunication(line)
+        val enlarged = communication && enlargeCommunication
+        val lineColumns = if (enlarged) communicationColumns else columns
+        val entry = if (
+            cached != null &&
+            cached.start == state &&
+            cached.columns == lineColumns &&
+            (cached.row as? TranscriptRow.Mud)?.enlarged == enlarged
+        ) {
+            cached
+        } else {
+            val wrap = if (communication) Ansi.Wrap.Communication else Ansi.Wrap.Columns
+            Entry(
+                signature = signature,
+                start = state,
+                end = Ansi.endingState(line.text, state),
+                columns = lineColumns,
+                communication = communication,
+                row = TranscriptRow.Mud(
+                    key = id,
+                    text = ansiAnnotatedString(line.text, lineColumns, state, matrix, wrap),
+                    enlarged = enlarged,
+                ),
+            )
+        }
+        into[id] = entry
+        rows.add(entry.row)
+        return entry.end
     }
 }

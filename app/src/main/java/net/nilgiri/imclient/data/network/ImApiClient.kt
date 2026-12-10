@@ -182,6 +182,7 @@ class ImApiClient(
                         close()
                         return
                     }
+                    if (trySendBlocking(SseEvent.Opened).isClosed) return
                     try {
                         // `event:` names the next `data:` line; a blank line ends the event.
                         var eventName = ""

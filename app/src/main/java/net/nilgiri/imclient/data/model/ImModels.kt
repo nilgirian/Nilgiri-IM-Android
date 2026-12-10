@@ -404,6 +404,8 @@ data class CreateOption(
 
 /** Live stream events. Comment lines carry only the menu flag, never game text. */
 sealed interface SseEvent {
+    /** The stream answered 200 and its body is open (iOS PR #216 poll cadence). */
+    data object Opened : SseEvent
     data class Line(val line: LineDto) : SseEvent
     data class MenuFlags(val menu: Boolean?, val state: String?) : SseEvent
 
