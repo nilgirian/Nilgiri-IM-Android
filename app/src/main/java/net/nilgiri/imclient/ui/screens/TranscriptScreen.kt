@@ -88,6 +88,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -601,6 +602,10 @@ private fun Transcript(
         // Bumped by each finger drag, so a reveal that is waiting can tell
         // the reader took over (iOS `scrollViewWillBeginDragging`).
         var dragSerial by remember(listState) { mutableIntStateOf(0) }
+        // Android #6: a mouse wheel (or touchpad) scroll has no DragInteraction,
+        // so it used to leave the pin on and the log snapped back to the newest
+        // line. A wheel event now counts as the reader's own scroll.
+        val wheelScrolled = remember(listState) { WheelFlag() }
         val blocksPin by rememberUpdatedState(
             revealing || (state.pendingResumeReveal && !launchSplashVisible),
         )
@@ -647,8 +652,9 @@ private fun Transcript(
                     }
                     if (wasScrolling) {
                         wasScrolling = false
-                        if (dragged) {
+                        if (dragged || wheelScrolled.set) {
                             dragged = false
+                            wheelScrolled.set = false
                             follow = listState.isNearBottom(slackPx)
                         }
                     }
@@ -756,7 +762,19 @@ private fun Transcript(
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(wheelScrolled) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.type == PointerEventType.Scroll) {
+                                    wheelScrolled.set = true
+                                    dragSerial++
+                                }
+                            }
+                        }
+                    },
             ) {
                 items(rows, key = { it.key }, contentType = { it::class }) { row ->
                     when (row) {
@@ -1518,4 +1536,9 @@ private fun NoSuggestionsTextInput(enabled: Boolean, content: @Composable () -> 
         },
         content = content,
     )
+}
+
+/** Set by a mouse-wheel event on the log, cleared when that scroll settles (Android #6). */
+private class WheelFlag {
+    var set: Boolean = false
 }
