@@ -363,6 +363,15 @@ fun KeyboardSettingsDrawer(
             SettingSwitch("Show action help", settings.showActionHelp, ink) {
                 onSettingChange(PlaySwitch.ShowActionHelp, it)
             }
+            SettingSwitch("Say only (hide Send)", settings.sayOnly, ink) {
+                onSettingChange(PlaySwitch.SayOnly, it)
+            }
+            SettingSwitch("Autocorrect", settings.autocorrect, ink) {
+                onSettingChange(PlaySwitch.Autocorrect, it)
+            }
+            SettingSwitch("Large status line", settings.largeStatusLine, ink) {
+                onSettingChange(PlaySwitch.LargeStatusLine, it)
+            }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 InfoLink("Report issues", ink) { uriHandler.openUri(REPORT_ISSUES_URL) }
                 InfoLink("Ultimate Beginner's Guide", ink) { uriHandler.openUri(ULTIMATE_BEGINNERS_GUIDE_URL) }

@@ -21,6 +21,12 @@ data class PlaySettings(
     val showActionHelp: Boolean = true,
     /** Green display palette. Strings are never changed. */
     val matrixMode: Boolean = false,
+    /** Say only (iOS PR #213): Send is hidden; Return and Say both send as say. */
+    val sayOnly: Boolean = false,
+    /** Command-field autocorrect and suggestions (iOS PR #213, Android #4). Off by default. */
+    val autocorrect: Boolean = false,
+    /** Larger name, HMV counts and alarm in the status line (iOS PR #213, Android #10). */
+    val largeStatusLine: Boolean = false,
 ) {
     fun hidesKeyboard(portrait: Boolean): Boolean =
         if (portrait) hideKeyboardPortrait else hideKeyboardLandscape
@@ -34,6 +40,9 @@ enum class PlaySwitch(val base: String) {
     KeepLastCommand("im.keepLastCommand"),
     ShowActionHelp("im.showActionHelp"),
     MatrixMode("im.matrixMode"),
+    SayOnly("im.sayOnly"),
+    Autocorrect("im.autocorrect"),
+    LargeStatusLine("im.largeStatusLine"),
     ;
 
     /** `/prefs` settings key (imserver PR #204): the local key without `im.`. */
@@ -66,6 +75,9 @@ class CharacterPreferences(context: Context) {
             keepLastCommand = read(PlaySwitch.KeepLastCommand, false),
             showActionHelp = read(PlaySwitch.ShowActionHelp, true),
             matrixMode = read(PlaySwitch.MatrixMode, false),
+            sayOnly = read(PlaySwitch.SayOnly, false),
+            autocorrect = read(PlaySwitch.Autocorrect, false),
+            largeStatusLine = read(PlaySwitch.LargeStatusLine, false),
         )
     }
 
@@ -79,6 +91,9 @@ class CharacterPreferences(context: Context) {
             PlaySwitch.KeepLastCommand -> settings.copy(keepLastCommand = value)
             PlaySwitch.ShowActionHelp -> settings.copy(showActionHelp = value)
             PlaySwitch.MatrixMode -> settings.copy(matrixMode = value)
+            PlaySwitch.SayOnly -> settings.copy(sayOnly = value)
+            PlaySwitch.Autocorrect -> settings.copy(autocorrect = value)
+            PlaySwitch.LargeStatusLine -> settings.copy(largeStatusLine = value)
         }
     }
 

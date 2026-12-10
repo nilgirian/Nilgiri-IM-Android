@@ -1,6 +1,7 @@
 package net.nilgiri.imclient.ui.screens
 
 import android.content.res.Configuration
+import android.text.InputType
 import android.view.KeyCharacterMap
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -72,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -87,11 +89,13 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
@@ -103,6 +107,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -271,6 +276,7 @@ fun TranscriptScreen(
                 onOpenActions = actionDrawer::open,
                 compassShown = compassShown,
                 onToggleCompass = { compassShown = !compassShown },
+                largeStatusLine = settings.largeStatusLine,
             )
             Box(
                 modifier = Modifier
@@ -345,6 +351,8 @@ fun TranscriptScreen(
                             state = state,
                             session = session,
                             keepLastCommand = settings.keepLastCommand,
+                            sayOnly = settings.sayOnly,
+                            autocorrect = settings.autocorrect,
                             focusRequester = commandFocus,
                             afterSend = afterSend,
                             hotButtonRecall = hotButtonRecalls[recallKey].orEmpty(),
@@ -385,6 +393,7 @@ private fun TranscriptTopBar(
     onOpenActions: () -> Unit,
     compassShown: Boolean,
     onToggleCompass: () -> Unit,
+    largeStatusLine: Boolean,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Surface(color = ChromeBar) {
@@ -403,7 +412,7 @@ private fun TranscriptTopBar(
                     .fillMaxWidth()
                     .padding(horizontal = 48.dp),
             ) {
-                SessionHeader(state, onOpenPicker = session::openCharacterPicker)
+                SessionHeader(state, large = largeStatusLine, onOpenPicker = session::openCharacterPicker)
                 Text(
                     text = state.status,
                     style = MaterialTheme.typography.bodySmall,
@@ -462,12 +471,19 @@ private fun TranscriptTopBar(
  * Port of iOS `sessionHeader`.
  */
 @Composable
-private fun SessionHeader(state: SessionUiState, onOpenPicker: () -> Unit) {
+private fun SessionHeader(state: SessionUiState, large: Boolean, onOpenPicker: () -> Unit) {
+    // Large status line (iOS PR #213, Android #10): iOS goes from 12 to 17 pt.
+    // Android's bar already starts larger (titleMedium / bodyMedium), so on
+    // grows the name to 22 sp and the counts and alarm to 20 sp.
+    val nameStyle = if (large) MaterialTheme.typography.titleMedium.copy(fontSize = 22.sp, lineHeight = 26.sp)
+    else MaterialTheme.typography.titleMedium
+    val countStyle = if (large) MaterialTheme.typography.bodyMedium.copy(fontSize = 20.sp, lineHeight = 24.sp)
+    else MaterialTheme.typography.bodyMedium
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // The name opens the character list; the counts are not part of that button.
         Text(
             text = state.displayedCharacter ?: if (state.choosingCharacter) "Choose" else "IM",
-            style = MaterialTheme.typography.titleMedium,
+            style = nameStyle,
             fontFamily = TerminalFont,
             fontWeight = FontWeight.SemiBold,
             color = Color.White.matrix(),
@@ -480,7 +496,7 @@ private fun SessionHeader(state: SessionUiState, onOpenPicker: () -> Unit) {
         state.vitals?.let { vitals ->
             Text(
                 text = vitals.label,
-                style = MaterialTheme.typography.bodyMedium,
+                style = countStyle,
                 fontFamily = TerminalFont,
                 fontWeight = FontWeight.Medium,
                 color = Color.Yellow.matrix(),
@@ -489,7 +505,7 @@ private fun SessionHeader(state: SessionUiState, onOpenPicker: () -> Unit) {
             vitals.alarm?.let { alarm ->
                 Text(
                     text = alarm,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = countStyle,
                     fontFamily = TerminalFont,
                     fontWeight = FontWeight.Bold,
                     color = Color.Red.matrix(),
@@ -992,6 +1008,8 @@ private fun CommandBar(
     state: SessionUiState,
     session: ImSessionManager,
     keepLastCommand: Boolean,
+    sayOnly: Boolean,
+    autocorrect: Boolean,
     focusRequester: FocusRequester,
     afterSend: (physicalKey: Boolean) -> Unit,
     hotButtonRecall: String,
@@ -1076,7 +1094,7 @@ private fun CommandBar(
      * puts the draft back if nothing new was typed. The keyboard follows the
      * same hide switch as Send, after the line went out.
      */
-    fun say() {
+    fun say(physicalKey: Boolean = false) {
         val draftLine = field.text
         if (draftLine.isBlank()) return
         historyIndex = -1
@@ -1084,11 +1102,19 @@ private fun CommandBar(
         show("")
         session.submitSay(draftLine) { sent ->
             if (sent) {
-                afterSend(false)
+                afterSend(physicalKey)
             } else if (field.text.isEmpty()) {
                 show(draftLine)
             }
         }
+    }
+
+    /**
+     * Return / IME Send. Say only (iOS PR #213) sends Return as say; a blank
+     * Return then does nothing (no grey hint, no keyboard change).
+     */
+    fun submit(physicalKey: Boolean = false) {
+        if (sayOnly) say(physicalKey) else send(physicalKey)
     }
 
     val canSay = field.text.isNotBlank()
@@ -1108,54 +1134,62 @@ private fun CommandBar(
             IconButton(onClick = ::recallNewer, enabled = historyIndex != -1) {
                 Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next command", tint = Color.White.matrix())
             }
-            OutlinedTextField(
-                value = field,
-                onValueChange = {
-                    field = it
-                    if (historyIndex != -1 && it.text != history.getOrNull(historyIndex)) historyIndex = -1
-                },
-                singleLine = true,
-                placeholder = {
-                    if (placeholder.isNotEmpty()) {
-                        Text(placeholder, fontFamily = TerminalFont, color = NilgiriMuted.matrix(), maxLines = 1)
-                    }
-                },
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TerminalFont, color = ink),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Send,
-                ),
-                keyboardActions = KeyboardActions(onSend = { send() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = ink,
-                    unfocusedTextColor = ink,
-                    cursorColor = ink,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(focusRequester)
-                    .onPreviewKeyEvent { event ->
-                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        when (event.key) {
-                            Key.DirectionUp -> {
-                                recallOlder()
-                                true
-                            }
-                            Key.DirectionDown -> {
-                                recallNewer()
-                                true
-                            }
-                            Key.Enter, Key.NumPadEnter -> {
-                                // A physical Return keeps the field focused (Android #5).
-                                val device = event.nativeKeyEvent.deviceId
-                                send(physicalKey = device != KeyCharacterMap.VIRTUAL_KEYBOARD)
-                                true
-                            }
-                            else -> false
+            // Android #4 / iOS PR #213: Compose's autoCorrectEnabled=false is only a
+            // hint, and Gboard keeps suggesting and correcting. With the Autocorrect
+            // switch off the field also asks for NO_SUGGESTIONS, which turns
+            // correction and the composing underline off in Gboard and Samsung
+            // Keyboard. That composing region is the likely cause of IM-Client
+            // #200, where a sent command came back into the field.
+            val fieldWeight = Modifier.weight(1f)
+            NoSuggestionsTextInput(enabled = !autocorrect) {
+                OutlinedTextField(
+                    value = field,
+                    onValueChange = {
+                        field = it
+                        if (historyIndex != -1 && it.text != history.getOrNull(historyIndex)) historyIndex = -1
+                    },
+                    singleLine = true,
+                    placeholder = {
+                        if (placeholder.isNotEmpty()) {
+                            Text(placeholder, fontFamily = TerminalFont, color = NilgiriMuted.matrix(), maxLines = 1)
                         }
                     },
-            )
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TerminalFont, color = ink),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = autocorrect,
+                        imeAction = ImeAction.Send,
+                    ),
+                    keyboardActions = KeyboardActions(onSend = { submit() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = ink,
+                        unfocusedTextColor = ink,
+                        cursorColor = ink,
+                    ),
+                    modifier = fieldWeight
+                        .focusRequester(focusRequester)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (event.key) {
+                                Key.DirectionUp -> {
+                                    recallOlder()
+                                    true
+                                }
+                                Key.DirectionDown -> {
+                                    recallNewer()
+                                    true
+                                }
+                                Key.Enter, Key.NumPadEnter -> {
+                                    // A physical Return keeps the field focused (Android #5).
+                                    val device = event.nativeKeyEvent.deviceId
+                                    submit(physicalKey = device != KeyCharacterMap.VIRTUAL_KEYBOARD)
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
+                )
+            }
             // Say then Send, as on iOS (`bubble.left.fill`, `paperplane.fill`).
             // Dimmed while they would do nothing: Say needs typed text; Send
             // also repeats the grey last command from an empty field.
@@ -1166,12 +1200,14 @@ private fun CommandBar(
                     tint = if (canSay) iconInk else iconInk.copy(alpha = 0.38f),
                 )
             }
-            IconButton(onClick = { send() }, enabled = canSend) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "Send",
-                    tint = if (canSend) iconInk else iconInk.copy(alpha = 0.38f),
-                )
+            if (!sayOnly) {
+                IconButton(onClick = { send() }, enabled = canSend) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send",
+                        tint = if (canSend) iconInk else iconInk.copy(alpha = 0.38f),
+                    )
+                }
             }
         }
     }
@@ -1441,4 +1477,30 @@ private fun ChangePasswordForm(session: ImSessionManager, onDone: () -> Unit) {
             )
         }
     }
+}
+
+/**
+ * Adds `TYPE_TEXT_FLAG_NO_SUGGESTIONS` (and drops `AUTO_CORRECT`) on the
+ * editor the field opens while [enabled]. The interceptor is always in the
+ * tree so flipping the switch does not rebuild the field; the new flags
+ * apply from the next input session.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun NoSuggestionsTextInput(enabled: Boolean, content: @Composable () -> Unit) {
+    val active by rememberUpdatedState(enabled)
+    InterceptPlatformTextInput(
+        interceptor = { request, nextHandler ->
+            val modified = PlatformTextInputMethodRequest { outAttributes ->
+                request.createInputConnection(outAttributes).also {
+                    if (active) {
+                        outAttributes.inputType = (outAttributes.inputType or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) and
+                            InputType.TYPE_TEXT_FLAG_AUTO_CORRECT.inv()
+                    }
+                }
+            }
+            nextHandler.startInputMethod(modified)
+        },
+        content = content,
+    )
 }
