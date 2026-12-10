@@ -50,6 +50,9 @@ import net.nilgiri.imclient.ui.theme.matrix
 private const val FLASH_HOLD_MS = 2_000L
 private const val FLASH_FADE_MS = 800
 
+/** Android #3: the death banner holds one second longer than iOS so it can be read. */
+private const val DEATH_HOLD_MS = FLASH_HOLD_MS + 1_000L
+
 /**
  * `YOU ARE DEAD!` (red) and `+87 XP!` / `LEVEL!` (yellow) over the
  * transcript, a third of the way down. Port of iOS `DeathFlash` /
@@ -68,7 +71,7 @@ fun PlayFlashOverlay(
         if (deathBannerId == seenDeath || deathBannerId <= 0) return@LaunchedEffect
         seenDeath = deathBannerId
         death.snapTo(1f)
-        delay(FLASH_HOLD_MS)
+        delay(DEATH_HOLD_MS)
         death.animateTo(0f, tween(FLASH_FADE_MS, easing = LinearOutSlowInEasing))
     }
 
@@ -115,6 +118,9 @@ private fun FlashText(
         text = text,
         color = color,
         fontSize = fontSize,
+        // Android #3: the inherited body style fixes lineHeight at 24 sp, so the
+        // wrapped lines of this large text were drawn on top of each other.
+        lineHeight = fontSize * 1.05f,
         fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Center,
         maxLines = maxLines,
