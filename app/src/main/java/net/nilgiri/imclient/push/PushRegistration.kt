@@ -32,7 +32,11 @@ object PushRegistration {
     fun fetch(context: Context, onToken: (String) -> Unit) {
         if (!available(context)) return
         runCatching {
-            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+            // Deprecated with onNewToken in firebase-messaging 25.1 (Android #2):
+            // the IM server still targets FCM registration tokens, not FIDs.
+            @Suppress("DEPRECATION")
+            val pending = FirebaseMessaging.getInstance().token
+            pending.addOnCompleteListener { task ->
                 val fresh = if (task.isSuccessful) runCatching { task.result }.getOrNull() else null
                 if (!fresh.isNullOrEmpty()) {
                     remember(fresh)

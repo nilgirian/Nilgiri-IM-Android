@@ -45,6 +45,10 @@ On Android 13+ the app asks once for the notification permission after the first
 
 `gradlew`, `gradlew.bat`, and `gradle/wrapper/gradle-wrapper.jar` are included (official Gradle 8.13 wrapper files). `gradle-wrapper.properties` requests **Gradle 8.13**, which matches Android Gradle Plugin 8.13.2. The machine that cut this scaffold did not have a system `gradle` or the Android SDK, so the wrapper was not regenerated with `gradle wrapper` and the project has not been compiled here. Android Studio will download the Gradle 8.13 distribution on first sync.
 
+### Build warnings (Android #2)
+
+With the repo's own `gradle.properties` and AGP 8.13.2, `assembleDebug` and `bundleRelease` build with no project-side warnings (checked with `--warning-mode all`). The Kotlin JVM target is set with `kotlin { compilerOptions { jvmTarget } }` instead of the deprecated `kotlinOptions`. FCM's token API (`onNewToken`, `FirebaseMessaging.token`) is deprecated in firebase-messaging 25.1 in favour of Installation-ID registration; it stays, annotated, because the IM server sends to FCM registration tokens. The `android.newDsl`, `android.builtInKotlin` and similar `gradle.properties` warnings come from AGP 9 / a local `gradle.properties`, not from this repo.
+
 ### Signed release APK (no Android Studio)
 
 Release signing reads a gitignored `keystore.properties` at the repo root. Without it `assembleRelease` and `bundleRelease` still build, but unsigned, and debug builds never need it. Play Console uploads must be signed, so fill this in before `./gradlew bundleRelease`.

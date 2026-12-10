@@ -16,6 +16,11 @@ import net.nilgiri.imclient.NilgiriImApplication
 class NilgiriFirebaseMessagingService : FirebaseMessagingService() {
     private val main = Handler(Looper.getMainLooper())
 
+    // firebase-messaging 25.1 deprecates the FCM-token API in favour of
+    // Installation-ID registration (onRegistered / register). The IM server
+    // sends to FCM registration tokens, so this stays until the server can
+    // target an FID (Android #2).
+    @Deprecated("FCM registration tokens; see onRegistered once the IM server targets FIDs.")
     override fun onNewToken(token: String) {
         PushRegistration.remember(token)
         val app = application as? NilgiriImApplication ?: return
