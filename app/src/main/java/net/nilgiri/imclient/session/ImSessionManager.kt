@@ -493,11 +493,49 @@ class ImSessionManager(
     }
 
     /**
-     * Reconnect button on the detached banner (iOS PR #188): one `/v1/login`
-     * now, even while the poll is waiting out a backoff.
+     * Reconnect button on the detached banner (iOS PR #224, IM-Client #222).
+     * Stops polling and opens the login screen so any character can be
+     * chosen. The stored bearer stays, and the scrollback stays in memory for
+     * the next login. This does not enter the game.
      */
     fun reconnect() {
-        scope.launch { reconnectDetached(bypassBackoff = true) }
+        val keepName = (character ?: name).trim()
+        val keepPassword = resolvedPassword(keepName)
+        stopLive()
+        screenGeneration += 1
+        reconnectInFlight = false
+        ui { copy(reconnecting = false) }
+        if (keepName.isNotEmpty()) {
+            name = keepName
+            ui { copy(savedName = keepName) }
+        }
+        if (keepPassword.isNotEmpty()) {
+            password = keepPassword
+            passwordOwner = keepName
+        }
+        // Write the bearer before clearing the in-memory copy. A later Log in
+        // can resume this scrollback. Other characters' tokens are not dropped.
+        persistAccount()
+        token = null
+        sessionId = null
+        menuExit = false
+        ui {
+            copy(
+                choosingCharacter = false,
+                characterPickerPresented = false,
+                characterPickerLocked = false,
+                addingCharacter = false,
+                atMenu = false,
+                menuBusy = false,
+            )
+        }
+        clearDetached()
+        val saved = keepName.isNotEmpty() &&
+            secrets.token(keepName) != null &&
+            secrets.sessionId(keepName) != null
+        ui { copy(savedTokenAvailable = saved) }
+        notePrefsSession()
+        status = "Log in to reconnect."
     }
 
     /** Hides [SessionUiState.notice]. */
@@ -561,7 +599,9 @@ class ImSessionManager(
                 }
                 is ResumeOutcome.Outage -> holdSessionThroughOutage(outcome.kind)
                 ResumeOutcome.Closed -> handleClosedSession()
-                ResumeOutcome.Detached -> autoPasswordLogin(bypassBackoff = true)
+                // The since already put up the divider and the latest scrollback.
+                // Stay there. Reconnect opens the login screen; it does not enter the game.
+                ResumeOutcome.Detached -> stopLive()
                 ResumeOutcome.Rejected -> handleRejectedSession(thenLogin = true)
                 ResumeOutcome.Superseded -> Unit
             }
@@ -983,10 +1023,9 @@ class ImSessionManager(
                 scope.launch { handleClosedSession() }
             }
             ResumeOutcome.Detached -> {
-                // Keep polling. A failed re-login stays on the scrollback and
-                // waits out its backoff instead of dropping the bearer. Its own
-                // coroutine, so the startLive() after a good login cannot cancel it.
-                scope.launch { autoPasswordLogin() }
+                // Scrollback stays. Stop the poll so a downed game is not retried
+                // in the background. Reconnect opens the login screen.
+                stopLive()
             }
             ResumeOutcome.Rejected -> {
                 stopLive()
@@ -1034,9 +1073,12 @@ class ImSessionManager(
         startLive()
     }
 
-    /** One automatic re-login per failed resume. A ready since arms it again. */
+    /**
+     * Entering a detached session after the player taps Log in. Launch,
+     * return to the app, the poll and the stream do not call this.
+     */
     private suspend fun autoPasswordLogin(bypassBackoff: Boolean = false) {
-        // A detached restore keeps its bearer and retries with backoff.
+        // A detached session keeps its bearer; this is the one explicit re-login.
         if (isDetached) {
             reconnectDetached(bypassBackoff)
             return
@@ -1103,8 +1145,9 @@ class ImSessionManager(
             if (token == null) return true
             if (closingMenu) menuExit = false
             if (e is HttpFailure && noteNotConnected(e)) {
-                // Unpark on a dead MUD only fails; log in again instead (in front only).
-                if (inForeground) scope.launch { reconnectDetached(bypassBackoff = false) }
+                // Unpark on a dead MUD only fails. Keep the scrollback and the
+                // banner; Reconnect opens the login screen.
+                stopLive()
                 return false
             }
             status = failureMessage(e)
@@ -1418,13 +1461,13 @@ class ImSessionManager(
             val data = postInput(line) ?: return false
             if (responseClosed(data)) {
                 // The game side closed under a playing session: keep the
-                // scrollback and log in again rather than drop the line silently.
+                // scrollback and show Reconnect rather than drop the line silently.
                 markDetached(null)
-                reconnectDetached(bypassBackoff = false)
+                stopLive()
                 return false
             }
             noteMenuFlag(data)
-            if (isDetached) reconnectDetached(bypassBackoff = false)
+            if (isDetached) stopLive()
             true
         } catch (e: Exception) {
             if (e !is IOException && e !is HttpFailure) throw e
@@ -2194,15 +2237,15 @@ class ImSessionManager(
                 return
             }
             ResumeOutcome.Detached -> {
-                // Scrollback stays; log in once now, then back off (iOS PR #188).
-                autoPasswordLogin(bypassBackoff = true)
+                // Their scrollback stays up, with Reconnect. Do not enter the game.
+                stopLive()
                 return
             }
             is ResumeOutcome.Outage -> reportOutage(outcome.kind)
             ResumeOutcome.Ready, ResumeOutcome.Offline -> Unit
         }
         if (isDetached) {
-            autoPasswordLogin(bypassBackoff = true)
+            stopLive()
             return
         }
         if (token == null) return
@@ -2458,13 +2501,16 @@ class ImSessionManager(
 
     private suspend fun sceneBecameActive() {
         if (token == null || sessionId == null) return
-        // Returning to the app is one reconnect attempt, not a poll tick.
+        // Returning to the app refreshes the scrollback. It does not log in.
         outageLatched = false
         if (isDetached) {
-            // The saved session is still dead. Log in again before unparking:
-            // unpark on a closed MUD only fails and would leave the bar up.
-            autoPasswordLogin(bypassBackoff = true)
-            return
+            catchUp()
+            // Still detached: the banner stays and polling stays stopped.
+            // A since that found the MUD attached again falls through and goes live.
+            if (isDetached || token == null || sessionId == null) {
+                notePrefsSession()
+                return
+            }
         }
         setParked(false)
         // A menu park may have closed the session while this was waiting.
@@ -2573,7 +2619,6 @@ class ImSessionManager(
                         is SseEvent.MenuFlags -> {
                             val live = applyArrivedMenu(event.menu, event.state, MenuWhenAbsent.Keep)
                             if (live && !reconnectInFlight) clearDetached()
-                            if (isDetached) scope.launch { reconnectDetached(bypassBackoff = false) }
                         }
                         is SseEvent.Disconnected -> {
                             sawDisconnect = true
@@ -2595,10 +2640,10 @@ class ImSessionManager(
             // it from here; a good login restarts the stream.
             if (sawDisconnect) return
             when (refused) {
-                // Gone: keep the scrollback and log in again.
+                // Gone: keep the scrollback and show Reconnect.
                 410 -> {
                     markDetached(null)
-                    scope.launch { reconnectDetached(bypassBackoff = false) }
+                    stopLive()
                     return
                 }
                 // Not this bearer any more. The since poll routes the rejection.
@@ -3174,10 +3219,7 @@ class ImSessionManager(
     private fun markDetached(reason: String?) {
         val text = ServerErrors.bannerText(reason)
         val next = text ?: current.detachReason?.takeIf { it.isNotBlank() } ?: DETACHED_REASON
-        val wasDetached = current.detached
         ui { copy(detached = true, detachReason = next) }
-        // Wake a poll sleeping out the 30 s heartbeat so the 2 s cadence resumes.
-        if (!wasDetached && streamAttached) streamGeneration.value += 1
         if (!current.reconnecting) status = next
     }
 
@@ -3190,10 +3232,8 @@ class ImSessionManager(
     }
 
     /**
-     * Posts `/v1/login` for the on-screen detached session. The poll honors
-     * the backoff; the Reconnect button, returning to the app, and a switch
-     * pass [bypassBackoff] so a lifted wizlock is not stuck behind the timer.
-     * Overlapping calls share one in-flight login.
+     * Posts `/v1/login` for the on-screen detached session. Only an explicit
+     * Log in reaches this (iOS PR #224). Overlapping calls share one attempt.
      */
     private suspend fun reconnectDetached(bypassBackoff: Boolean) {
         if (!isDetached) return
@@ -3237,7 +3277,8 @@ class ImSessionManager(
             reconnectAttempt += 1
             val waitMs = (1_000L shl minOf(reconnectAttempt, 5)).coerceAtMost(RECONNECT_BACKOFF_MAX_MS)
             reconnectNotBeforeMs = System.currentTimeMillis() + waitMs
-            if (token != null && pollJob == null && inForeground && !desiredParked) startLive()
+            // Stay on the scrollback. The poll must not retry the login.
+            stopLive()
         } else {
             reconnectAttempt = 0
             reconnectNotBeforeMs = 0L
@@ -3277,13 +3318,13 @@ class ImSessionManager(
             return post(ImServer.Paths.INPUT, buildJsonObject { put("text", text) })
         } catch (e: HttpFailure) {
             if (noteNotConnected(e)) {
-                reconnectDetached(bypassBackoff = false)
+                stopLive()
                 return null
             }
             when (e.status) {
                 410 -> {
                     markDetached(null)
-                    reconnectDetached(bypassBackoff = false)
+                    stopLive()
                     return null
                 }
                 401, 403, 404 -> {
@@ -3304,7 +3345,8 @@ class ImSessionManager(
         if (event.disconnectedAt == null) noteDisconnect()
         if (lines.isNotEmpty()) lines = applyingDisconnectSeparator(lines, lastSeq, event.disconnectedAt)
         markDetached(event.message)
-        scope.launch { reconnectDetached(bypassBackoff = false) }
+        // No re-login and no poll while the game is down. Reconnect opens login.
+        stopLive()
     }
 
     /**

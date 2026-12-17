@@ -1253,8 +1253,8 @@ private fun CommandBar(
 /**
  * In the command bar's place while the MUD is not attached (iOS PR #188
  * `ReconnectBanner`). The scrollback above is the saved transcript,
- * unchanged. Reconnect posts `/v1/login` again; with no saved password that
- * returns to the login form without Unlink.
+ * unchanged. Reconnect does not log in by itself (iOS PR #224, IM-Client
+ * #222): it opens the login screen, where any character can be entered.
  */
 @Composable
 private fun ReconnectBanner(state: SessionUiState, session: ImSessionManager) {
