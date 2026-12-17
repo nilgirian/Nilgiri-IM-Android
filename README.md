@@ -140,7 +140,7 @@ The iOS app is a single `IMSession` (`ObservableObject`) plus SwiftUI screens. T
 | `MatrixShade` | `ui/theme/Matrix` | Matrix Mode green, applied to the Material palette, the ANSI paint, and the play chrome |
 | `LaunchSplash` | `ui/screens/LaunchSplash` | White credits cover with the knight-and-dice art (PR #183) |
 | `GameMenuPanel` | `GameMenuPanel` in `TranscriptScreen` | Enter the game (`1`), Change password (`POST /password`), Quit (`0`), Delete character (`3`, only when the menu lists it) |
-| `Ansi.swift` | `ui/terminal/Ansi`, `AnsiText`, `TranscriptRenderer` | SGR parser, 80-column wrap and the communication wrap, links, colour carried across rows |
+| `Ansi.swift` | `ui/terminal/Ansi`, `AnsiText`, `TranscriptRenderer` | SGR parser, 80-column wrap and the communication wrap, links, colour carried across rows, including through prompt-only lines that are hidden (Android #12, iOS PR #224) |
 | `IMSession` | `session/ImSessionManager` + `SessionUiState` | Login, resume, re-login, park, stream, poll, transcript buffer, menu, creation |
 | `Models.swift` | `data/model/ImModels.kt`, `JsonFields.kt` | Login, since, lines, create steps, outage and device-limit decoding |
 | `IMSession` HTTP/SSE | `data/network/ImServer`, `ImApiClient` | Endpoints, OkHttp calls, SSE read straight off `ResponseBody.source()` |

@@ -53,6 +53,7 @@ import net.nilgiri.imclient.data.network.ImServer
 import net.nilgiri.imclient.data.sync.PrefsSync
 import net.nilgiri.imclient.push.PushRegistration
 import net.nilgiri.imclient.ui.terminal.Ansi
+import net.nilgiri.imclient.ui.terminal.AnsiState
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -244,7 +245,17 @@ class ImSessionManager(
         /** Scrollback kept, MUD not attached. The command bar stays down. */
         val detached: Boolean = false,
         val detachReason: String? = null,
+        /** SGR walk for [lines], including prompt-only lines that were not stored. */
+        val colourCarry: AnsiState = AnsiState.Initial,
+        val lineColourStarts: Map<String, AnsiState> = emptyMap(),
     )
+
+    /** SGR after the last raw line walked, including lines that were not shown. */
+    private var colourCarry: AnsiState = AnsiState.Initial
+
+    /** Working copy of [SessionUiState.colourStarts]; published with the lines. */
+    private val colourStarts = HashMap<String, AnsiState>()
+    private var colourStartsDirty = false
 
     /** Keyed by lowercased name. */
     private val held = HashMap<String, HeldCharacter>()
@@ -1374,6 +1385,7 @@ class ImSessionManager(
             dropFromRoster(retiring)
         }
         lines = emptyList()
+        resetColourCarry()
         forgetRoomExits()
         lastSeq = 0
         menuExit = false
@@ -2355,6 +2367,8 @@ class ImSessionManager(
             menuDeathEpoch = menuDeathEpoch,
             detached = now.detached,
             detachReason = now.detachReason,
+            colourCarry = colourCarry,
+            lineColourStarts = HashMap(colourStarts),
         )
         rememberCharacter(who)
     }
@@ -2387,6 +2401,10 @@ class ImSessionManager(
         pendingVitals = null
         liveDeathInBatch = false
         liveProgress.clear()
+        colourCarry = slot.colourCarry
+        colourStarts.clear()
+        colourStarts.putAll(slot.lineColourStarts)
+        colourStartsDirty = false
         ui {
             copy(
                 name = slot.name,
@@ -2394,6 +2412,7 @@ class ImSessionManager(
                 password = slotPassword,
                 character = slot.name,
                 lines = slot.lines,
+                colourStarts = slot.lineColourStarts,
                 vitals = slotVitals,
                 atMenu = slot.atMenu,
                 parked = slot.parked,
@@ -2675,12 +2694,15 @@ class ImSessionManager(
         exitScan.reset()
         // A replaced buffer is not the tail of a live partial line.
         canonicalReader.reset(canonicalOwner())
+        resetColourCarry()
         val shown = ArrayList<LineDto>(incoming.size)
         var maxSeq = 0L
         for (line in incoming) {
             canonicalReader.note(line.text, canonicalOwner())
             if (line.seq > maxSeq) maxSeq = line.seq
-            val shownLine = presentable(line, live = false, adoptDeath = false) ?: continue
+            val shownLine = presentable(line, live = false, adoptDeath = false)
+            absorbColour(line, shownLine)
+            if (shownLine == null) continue
             exitScan.consume(textForExitScan(line, shownLine))
             shown.add(shownLine)
         }
@@ -2707,12 +2729,16 @@ class ImSessionManager(
             // or a later poll can repeat the death lines. Header changes still
             // run; the scroll does not gain a second copy.
             val fresh = line.seq > lastSeq
+            val shownLine = presentable(line, live = fresh, adoptDeath = fresh && adoptDeath)
             if (fresh) {
                 // A repeated seq is not the next chunk of a split line.
                 canonicalReader.note(line.text, canonicalOwner())
                 lastSeq = line.seq
+                // Colour is walked on the raw line, including a prompt-only
+                // line that `presentable` does not show (Android #12).
+                absorbColour(line, shownLine)
             }
-            val shownLine = presentable(line, live = fresh, adoptDeath = fresh && adoptDeath) ?: continue
+            if (shownLine == null) continue
             if (fresh) {
                 exitScan.consume(textForExitScan(line, shownLine))
                 added.add(shownLine)
@@ -2748,13 +2774,54 @@ class ImSessionManager(
      * same update, so the transcript does not snap to the bottom first.
      */
     private fun publishLines(next: List<LineDto>, animatedScroll: Boolean, knownChanged: Boolean = false) {
-        if (!knownChanged && next == lines) return
+        pruneColourStarts(next)
+        val starts: Map<String, AnsiState> = if (colourStartsDirty) {
+            colourStartsDirty = false
+            HashMap(colourStarts)
+        } else {
+            current.colourStarts
+        }
+        if (!knownChanged && next == lines && starts === current.colourStarts) return
         val separatorId = if (animatedScroll) revealSeparatorId(lines, next) else null
         if (separatorId != null && separatorId != current.resumeSeparatorId) {
-            ui { copy(lines = next, resumeSeparatorId = separatorId, pendingResumeReveal = true) }
+            ui { copy(lines = next, colourStarts = starts, resumeSeparatorId = separatorId, pendingResumeReveal = true) }
         } else {
-            lines = next
+            ui { copy(lines = next, colourStarts = starts) }
         }
+    }
+
+    /** Drops the carried SGR. The next replace walks every raw line again. */
+    private fun resetColourCarry() {
+        colourCarry = AnsiState.Initial
+        if (colourStarts.isNotEmpty()) {
+            colourStarts.clear()
+            colourStartsDirty = true
+        }
+        if (current.colourStarts.isNotEmpty()) ui { copy(colourStarts = emptyMap()) }
+    }
+
+    /**
+     * Advances through [raw] even when that line is not shown. A visible row
+     * records the SGR at the start of its text. The stored text is not changed.
+     */
+    private fun absorbColour(raw: LineDto, shown: LineDto?) {
+        val start = colourCarry
+        colourCarry = Ansi.endingState(raw.text, start)
+        if (shown == null || !shown.isServerLine) return
+        colourStarts[shown.id] = start
+        colourStartsDirty = true
+    }
+
+    /**
+     * Forgets starts for rows the cap dropped. Surviving rows keep the start
+     * they were given, which already includes prompts that were not shown.
+     */
+    private fun pruneColourStarts(next: List<LineDto>) {
+        if (colourStarts.isEmpty()) return
+        val used = HashSet<String>(next.size * 2)
+        for (line in next) if (line.isServerLine) used.add(line.id)
+        if (used.size == colourStarts.size) return
+        if (colourStarts.keys.retainAll(used)) colourStartsDirty = true
     }
 
     /**

@@ -7,6 +7,7 @@ import net.nilgiri.imclient.data.model.CreateStep
 import net.nilgiri.imclient.data.model.DEVICE_CHARACTER_LIMIT
 import net.nilgiri.imclient.data.model.LineDto
 import net.nilgiri.imclient.data.model.OutageKind
+import net.nilgiri.imclient.ui.terminal.AnsiState
 
 /** Which root screen is up. Mirrors iOS `RootView`. */
 enum class Screen {
@@ -85,6 +86,12 @@ data class SessionUiState(
     val parked: Boolean = false,
     /** Transcript rows: server lines plus local disconnect separators. */
     val lines: List<LineDto> = emptyList(),
+    /**
+     * SGR at the start of each visible server line (iOS PR #224, Android
+     * #12). Prompt-only lines that are not shown still move the colour, so a
+     * reset on a hidden prompt is the next row's start. Text is not rewritten.
+     */
+    val colourStarts: Map<String, AnsiState> = emptyMap(),
     /**
      * Last HMV prompt that is still current, for the header. A saved or
      * catch-up DEAD is not current; a live line has to say dead again.

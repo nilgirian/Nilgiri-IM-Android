@@ -30,6 +30,12 @@ sealed interface TranscriptRow {
  * wrapped at `communicationColumns`, the columns that larger face fits; a
  * change of either rebuilds only those rows.
  *
+ * `starts` (iOS PR #224, Android #12) is the SGR at the beginning of each
+ * visible server line, walked through raw lines that were not shown (a
+ * prompt-only reset). A row with a start uses it instead of the previous
+ * row's end, so a colour cannot bleed through a hidden prompt. Line text is
+ * not rewritten.
+ *
  * Seqs belong to one session, so create a new renderer when the character
  * on screen changes, and when Matrix Mode flips ([matrix] shades the paint).
  */
@@ -56,17 +62,19 @@ class TranscriptRenderer(private val matrix: Boolean = false) {
         columns: Int,
         enlargeCommunication: Boolean = false,
         communicationColumns: Int = columns,
+        starts: Map<String, AnsiState> = emptyMap(),
     ): List<TranscriptRow> {
         val layout = Triple(columns, enlargeCommunication, communicationColumns)
         // iOS PR #216: when the stored rows are the same objects and only new
         // lines were added, render just the tail instead of rebuilding the
-        // whole id map for every line that arrives.
+        // whole id map for every line that arrives. Starts of rows already
+        // shown do not change on an append.
         if (layout == lastLayout && isAppendOf(lines)) {
             val rows = ArrayList<TranscriptRow>(lines.size)
             rows.addAll(lastRows)
             var state = lastEnd
             for (index in lastLines.size until lines.size) {
-                state = renderLine(lines[index], state, columns, enlargeCommunication, communicationColumns, entries, rows)
+                state = renderLine(lines[index], resolved(lines[index], state, starts), columns, enlargeCommunication, communicationColumns, entries, rows)
             }
             keepLast(lines, rows, state, layout)
             return rows
@@ -75,12 +83,16 @@ class TranscriptRenderer(private val matrix: Boolean = false) {
         val rows = ArrayList<TranscriptRow>(lines.size)
         var state = AnsiState.Initial
         for (line in lines) {
-            state = renderLine(line, state, columns, enlargeCommunication, communicationColumns, next, rows)
+            state = renderLine(line, resolved(line, state, starts), columns, enlargeCommunication, communicationColumns, next, rows)
         }
         entries = next
         keepLast(lines, rows, state, layout)
         return rows
     }
+
+    /** A separator passes the chain through; a server line uses its walked start. */
+    private fun resolved(line: LineDto, chained: AnsiState, starts: Map<String, AnsiState>): AnsiState =
+        if (line.isSeparator) chained else starts[line.id] ?: chained
 
     private fun keepLast(lines: List<LineDto>, rows: List<TranscriptRow>, end: AnsiState, layout: Triple<Int, Boolean, Int>) {
         lastLines = lines

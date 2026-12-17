@@ -564,8 +564,14 @@ private fun Transcript(
         } else {
             TRANSCRIPT_COLUMNS
         }
-        val rows = remember(renderer, state.lines, enlargeCommunication, communicationColumns) {
-            renderer.render(state.lines, TRANSCRIPT_COLUMNS, enlargeCommunication, communicationColumns)
+        val rows = remember(renderer, state.lines, state.colourStarts, enlargeCommunication, communicationColumns) {
+            renderer.render(
+                state.lines,
+                TRANSCRIPT_COLUMNS,
+                enlargeCommunication,
+                communicationColumns,
+                state.colourStarts,
+            )
         }
 
         // A fresh list, pin and count per character, so a switch (or the
