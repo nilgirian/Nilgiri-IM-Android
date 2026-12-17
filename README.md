@@ -188,12 +188,12 @@ JSON `Content-Type` is `application/json`. Authenticated session calls send `Aut
 
 | Method | Path | Body | Success |
 | --- | --- | --- | --- |
-| `POST` | `/v1/login` | `{name, password, color: true, multi: true, active: true, deviceToken?, platform?, since?}` | `LoginResponse` |
-| `POST` | `/v1/create` | `{name, email}` | create draft (`cid`, `greeting`, a `CreateStep`) or a finished `LoginResponse` |
+| `POST` | `/v1/login` | `{name, password, color: true, multi: true, active: true, appVersion, platform: "fcm", deviceToken?, since?}` | `LoginResponse` |
+| `POST` | `/v1/create` | `{name, email, appVersion, platform: "fcm"}` | create draft (`cid`, `greeting`, a `CreateStep`) or a finished `LoginResponse` |
 | `POST` | `/v1/create/{cid}/answer` | `{value}` | next `CreateStep` or a finished `LoginResponse` |
 | `DELETE` | `/v1/create/{cid}` | (none) | fire-and-forget abort; 404/410 are quiet |
 
-`since` on login is the last line seq already on screen, so the login body can include catch-up lines. Android sends `deviceToken` (the FCM registration token) with `platform: "fcm"` when a token is already known; iOS sends its APNs hex token with `environment`.
+`since` on login is the last line seq already on screen, so the login body can include catch-up lines. Android always sends `platform: "fcm"` on `/v1/login` and `/v1/create`, even before an FCM token exists, so the server opens the MUD connection as Android and checks the Android version line (Neo-Nilgiri PR #330); `deviceToken` (the FCM registration token) is added when one is already known. `"fcm"` rather than `"android"` because login with `multi` only accepts `apns` or `fcm`, and the server maps `fcm` to Android. iOS sends its APNs hex token with `environment`.
 
 ### Authenticated session routes
 

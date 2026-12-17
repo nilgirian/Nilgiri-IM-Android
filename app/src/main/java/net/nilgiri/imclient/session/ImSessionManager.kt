@@ -715,11 +715,12 @@ class ImSessionManager(
             put("active", true)
             // iOS PR #220: the server may answer with an updateMessage.
             put("appVersion", BuildConfig.VERSION_NAME)
+            // Always name the platform, even before an FCM token exists, so the
+            // MUD connection and the version check read Android (Neo-Nilgiri
+            // PR #330). Login only accepts "apns" or "fcm" here.
+            put("platform", PushRegistration.PLATFORM)
             // FCM token already known: bind it at login (imserver PR #204).
-            PushRegistration.currentToken()?.let { device ->
-                put("deviceToken", device)
-                put("platform", PushRegistration.PLATFORM)
-            }
+            PushRegistration.currentToken()?.let { device -> put("deviceToken", device) }
             if (includeSince) put("since", lastSeq)
         }
         beginReentry()

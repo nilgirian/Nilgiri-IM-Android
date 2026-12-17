@@ -14,6 +14,7 @@ import net.nilgiri.imclient.data.model.JsonFields
 import net.nilgiri.imclient.data.model.LineDto
 import net.nilgiri.imclient.data.model.ServerErrors
 import net.nilgiri.imclient.data.model.SseEvent
+import net.nilgiri.imclient.push.PushRegistration
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -81,6 +82,9 @@ class ImApiClient(
             put("name", name)
             put("email", email)
             put("appVersion", BuildConfig.VERSION_NAME)
+            // Neo-Nilgiri PR #330: always name the platform so the MUD
+            // connection and the version check read Android.
+            put("platform", PushRegistration.PLATFORM)
         }
         return execute(http, post(ImServer.url(ImServer.Paths.CREATE), body, bearer = null))
     }
