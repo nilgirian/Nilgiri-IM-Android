@@ -1316,7 +1316,11 @@ class ImSessionManager(
         return false
     }
 
-    /** Menu quit, or park while the menu is up (`{"closed":true}`). */
+    /**
+     * Menu quit, or park while the menu is up (`{"closed":true}`). Only this
+     * character is logged out; anyone else stays connected. Quit always
+     * returns to the name and password screen (Android #15, iOS PR #224).
+     */
     private suspend fun finishMenuUnlink() {
         menuExit = false
         // The close after the last delete password is the game's Good-bye.
@@ -1325,7 +1329,7 @@ class ImSessionManager(
             completeCharacterDeletion(deleting)
             return
         }
-        retireActiveCharacter("Unlinked. The MUD session is closed.")
+        retireActiveCharacter("Unlinked. The MUD session is closed.", toLoginScreen = true)
     }
 
     private suspend fun logoutInternal(closeMud: Boolean) {
@@ -1521,20 +1525,25 @@ class ImSessionManager(
         try {
             val data = postInput(choice)
             if (data == null) {
-                if (choice == "0" && token != null) menuExit = false
+                // Not connected (or gone): Quit still leaves for the login screen.
+                if (choice == "0" && token != null) finishMenuUnlink()
                 return
             }
             // A since poll may have already dropped this menu session.
             if (token == null) return
-            if (responseClosed(data)) {
+            // Quit always leaves for the name and password screen (Android #15).
+            // A closed body does the same for a menu park.
+            if (responseClosed(data) || choice == "0") {
                 finishMenuUnlink()
                 return
             }
             noteMenuFlag(data)
-            if (choice == "0" && atMenu) menuExit = false
         } catch (e: Exception) {
             if (e !is IOException && e !is HttpFailure) throw e
-            if (choice == "0" && token != null) menuExit = false
+            if (choice == "0" && token != null) {
+                finishMenuUnlink()
+                return
+            }
             if (token != null) status = failureMessage(e)
         } finally {
             ui { copy(menuBusy = false) }

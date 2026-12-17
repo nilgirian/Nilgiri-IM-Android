@@ -1272,7 +1272,8 @@ private fun CommandBar(
 
 /**
  * Welcome menu: Enter the game (`1`), Change password (`POST /password`),
- * and Quit (`0`, which unlinks). Port of iOS `GameMenuPanel`.
+ * Quit (`0`, which unlinks and returns to the name and password screen),
+ * and Delete character when the menu lists it. Port of iOS `GameMenuPanel`.
  */
 /**
  * In the command bar's place while the MUD is not attached (iOS PR #188
@@ -1328,7 +1329,7 @@ private fun GameMenuPanel(state: SessionUiState, session: ImSessionManager) {
     Surface(color = ChromeBar) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1336,40 +1337,14 @@ private fun GameMenuPanel(state: SessionUiState, session: ImSessionManager) {
             if (changing) {
                 ChangePasswordForm(session = session, onDone = { changing = false })
             } else {
-                Button(
-                    onClick = { session.chooseMenu("1") },
-                    enabled = !state.menuBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = PanelButton, contentColor = Color.White),
-                    modifier = Modifier
-                        .widthIn(max = 420.dp)
-                        .fillMaxWidth(),
-                ) {
-                    Text("Enter the game", fontWeight = FontWeight.SemiBold)
-                    if (state.menuBusy) {
-                        Spacer(Modifier.size(8.dp))
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+                // One after the other, all the same prominent button (Android #15).
+                MenuButton("Enter the game", enabled = !state.menuBusy, showsProgress = state.menuBusy) {
+                    session.chooseMenu("1")
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    TextButton(onClick = { changing = true }, enabled = !state.menuBusy) {
-                        Text("Change password")
-                    }
-                    TextButton(onClick = { session.chooseMenu("0") }, enabled = !state.menuBusy) {
-                        Text("Quit")
-                    }
-                }
+                MenuButton("Change password", enabled = !state.menuBusy) { changing = true }
+                MenuButton("Quit", enabled = !state.menuBusy) { session.chooseMenu("0") }
                 if (offersDelete) {
-                    TextButton(
-                        onClick = { deleting = true },
-                        enabled = !state.menuBusy,
-                        colors = ButtonDefaults.textButtonColors(contentColor = NilgiriError),
-                    ) {
-                        Text("Delete character", fontWeight = FontWeight.SemiBold)
-                    }
+                    MenuButton("Delete character", enabled = !state.menuBusy, destructive = true) { deleting = true }
                 }
             }
         }
@@ -1380,6 +1355,42 @@ private fun GameMenuPanel(state: SessionUiState, session: ImSessionManager) {
             session = session,
             onDismiss = { deleting = false },
         )
+    }
+}
+
+/**
+ * One welcome-menu choice, the same full-width prominent button as Enter the
+ * game (iOS PR #224 `menuButton`). Delete is red. The label is the game's
+ * choice, not rewritten server text.
+ */
+@Composable
+private fun MenuButton(
+    title: String,
+    enabled: Boolean,
+    showsProgress: Boolean = false,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (destructive) NilgiriError else PanelButton,
+            contentColor = Color.White,
+        ),
+        modifier = Modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth(),
+    ) {
+        Text(title, fontWeight = FontWeight.SemiBold)
+        if (showsProgress) {
+            Spacer(Modifier.size(8.dp))
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                color = Color.White,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
