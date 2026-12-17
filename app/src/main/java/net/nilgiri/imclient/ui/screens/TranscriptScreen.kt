@@ -481,9 +481,13 @@ private fun TranscriptTopBar(
     }
 }
 
+/** Muted grey for the resting / sitting / sleeping caption (iOS white 0.62). */
+private val PositionGrey = Color(red = 0.62f, green = 0.62f, blue = 0.62f)
+
 /**
  * Character name with the latest prompt beside it: `Sin  30h 100m 97v`.
- * A downed condition is bold red (`STUNNED`, `DEAD`, `INCAPACITATED`).
+ * A downed condition is bold red (`STUNNED`, `DEAD`, `INCAPACITATED`);
+ * otherwise resting, sitting, or sleeping is a muted grey caption.
  * Port of iOS `sessionHeader`.
  */
 @Composable
@@ -518,7 +522,8 @@ private fun SessionHeader(state: SessionUiState, large: Boolean, onOpenPicker: (
                 color = Color.Yellow.matrix(),
                 maxLines = 1,
             )
-            vitals.alarm?.let { alarm ->
+            val alarm = vitals.alarm
+            if (alarm != null) {
                 Text(
                     text = alarm,
                     style = countStyle,
@@ -527,6 +532,19 @@ private fun SessionHeader(state: SessionUiState, large: Boolean, onOpenPicker: (
                     color = Color.Red.matrix(),
                     maxLines = 1,
                 )
+            } else {
+                // Resting / sitting / sleeping in muted grey (Android #13, iOS PR #224).
+                vitals.position?.let { position ->
+                    Text(
+                        text = position,
+                        style = countStyle,
+                        fontFamily = TerminalFont,
+                        fontWeight = FontWeight.Medium,
+                        color = PositionGrey.matrix(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

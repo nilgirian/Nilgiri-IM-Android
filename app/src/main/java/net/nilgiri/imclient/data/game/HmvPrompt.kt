@@ -35,6 +35,31 @@ object HmvPrompt {
                 return if (ALARM_MARKERS.any { folded.contains(it) }) text else null
             }
 
+        /**
+         * Resting, sitting, or sleeping from this prompt, for the grey
+         * caption beside the counts (iOS PR #224, Android #13). A short
+         * `on …` furniture phrase is kept when it is only words. Standing,
+         * fighting, and a downed alarm return null so the red alarm can take
+         * this spot. The prompt text in the transcript is not rewritten.
+         */
+        val position: String?
+            get() {
+                if (alarm != null) return null
+                val text = condition?.trim().orEmpty()
+                if (text.isEmpty()) return null
+                val folded = text.lowercase()
+                for (word in POSITIONS) {
+                    val match = Regex("""\b$word\b""").find(folded) ?: continue
+                    val tail = folded.substring(match.range.last + 1).trim()
+                    if (tail.isEmpty()) return word
+                    val clean = tail.length <= 32 &&
+                        tail.startsWith("on ") &&
+                        tail.all { it.isLetter() || it.isWhitespace() || it == '\'' || it == '-' }
+                    return if (clean) "$word $tail" else word
+                }
+                return null
+            }
+
         /** The prompt itself says the character is dead. "Mortally wounded" is not. */
         val isDead: Boolean
             get() = condition?.let { DEAD_WORD.containsMatchIn(it) } ?: false
@@ -56,6 +81,9 @@ object HmvPrompt {
                 "unconscious", "paralys", "paralyz", "bleed",
             )
             private val DEAD_WORD = Regex("""(?i)\bdead\b""")
+
+            /** Checked in this order, as whole words, like iOS. */
+            private val POSITIONS = listOf("sleeping", "sitting", "resting")
 
             /** Reads [stored]. Older saves are the three counts alone. */
             fun parse(raw: String): Vitals? {
