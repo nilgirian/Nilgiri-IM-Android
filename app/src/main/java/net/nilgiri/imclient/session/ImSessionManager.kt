@@ -1128,6 +1128,10 @@ class ImSessionManager(
     }
 
     private suspend fun park(value: Boolean): Boolean {
+        // Post to the session this was asked for, even if a switch lands first.
+        val screen = screenGeneration
+        val owner = sessionId
+        val bearer = token
         val closingMenu = value && atMenu
         ui { copy(parked = value) }
         if (value && !closingMenu) noteDisconnect()
@@ -1135,9 +1139,10 @@ class ImSessionManager(
         // unset so a kill during the request cannot resume it.
         if (token != null && sessionId != null && !closingMenu) persistAccount()
         return try {
-            val data = post(ImServer.Paths.PARK, buildJsonObject { put("parked", value) })
-            // Unlink during this request already returned to the login screen.
-            if (token == null) return true
+            if (owner == null || bearer == null) return false
+            val data = api.sessionPost(owner, bearer, ImServer.Paths.PARK, buildJsonObject { put("parked", value) })
+            // A switch, unlink, or quit during this request owns the screen now (Android #14).
+            if (screen != screenGeneration || sessionId != owner || token == null) return true
             // Parking on the menu sends choice 0 and answers {"closed":true}.
             if (responseClosed(data)) {
                 finishMenuUnlink()
@@ -1153,6 +1158,7 @@ class ImSessionManager(
             true
         } catch (e: Exception) {
             if (e !is IOException && e !is HttpFailure) throw e
+            if (screen != screenGeneration || sessionId != owner) return true
             if (token == null) return true
             if (closingMenu) menuExit = false
             if (e is HttpFailure && noteNotConnected(e)) {
@@ -1301,10 +1307,12 @@ class ImSessionManager(
         }
         forgetActiveToken()
         if (thenLogin) {
-            autoPasswordLogin()
-        } else if (current.rosterNames.isNotEmpty()) {
+            // Launch and the poll stop here (iOS PR #224, Android #14). Do not
+            // log in, and do not open whoever else is still saved.
             showRemainingOrLogin("That character's session ended.")
+            return true
         }
+        // Explicit Log in falls through to a password login. The picker stays down.
         return false
     }
 
@@ -1367,11 +1375,14 @@ class ImSessionManager(
 
     /**
      * The on-screen character's MUD session is closed. Anyone else stays
-     * logged in: one remaining character comes straight on screen, several
-     * open the locked picker, none returns to login.
+     * logged in, but nobody is put on screen by this (iOS PR #224, Android
+     * #14): the locked picker opens with nobody selected, even when only one
+     * character is left. [toLoginScreen] (menu Quit) or nobody left returns
+     * to the name and password screen.
      */
-    private suspend fun retireActiveCharacter(statusMessage: String) {
+    private suspend fun retireActiveCharacter(statusMessage: String, toLoginScreen: Boolean = false) {
         screenGeneration += 1
+        val screen = screenGeneration
         cancelResumeReveal()
         clearDetached()
         val retiring = character
@@ -1404,9 +1415,14 @@ class ImSessionManager(
         val remaining = current.rosterNames
         token = null
         sessionId = null
-        ui { copy(savedTokenAvailable = remaining.isNotEmpty()) }
-        if (remaining.isEmpty()) {
-            if (!retiring.isNullOrEmpty()) name = retiring
+        if (toLoginScreen || remaining.isEmpty()) {
+            if (!retiring.isNullOrEmpty()) {
+                name = retiring
+                if (retiringPassword.isNotEmpty()) {
+                    password = retiringPassword
+                    passwordOwner = retiring
+                }
+            }
             character = null
             ui {
                 copy(
@@ -1414,26 +1430,38 @@ class ImSessionManager(
                     characterPickerPresented = false,
                     characterPickerLocked = false,
                     addingCharacter = false,
+                    savedTokenAvailable = false,
                 )
             }
             store.character = null
             store.activeCharacter = null
+            notePrefsSession()
             status = statusMessage
             return
         }
-        ui { copy(choosingCharacter = true) }
-        if (remaining.size == 1) {
-            switchToCharacterInternal(remaining[0])
-            return
-        }
+        // Picker with nobody selected. Do not install the one character left.
         character = null
-        ui { copy(characterPickerLocked = true, characterPickerPresented = true) }
+        ui {
+            copy(
+                choosingCharacter = true,
+                savedTokenAvailable = true,
+                characterPickerLocked = true,
+                characterPickerPresented = true,
+            )
+        }
+        notePrefsSession()
         status = "Choose a character."
+        if (screen != screenGeneration) return
         refreshDeviceCharacters()
     }
 
-    /** After a session loss: another held character, the locked picker, or login. */
+    /**
+     * After a session loss: the locked picker with nobody selected (even when
+     * one character is left), or login when nobody is. Never switches by
+     * itself (iOS PR #224, Android #14).
+     */
     private suspend fun showRemainingOrLogin(statusMessage: String) {
+        val screen = screenGeneration
         val remaining = current.rosterNames
         if (remaining.isEmpty()) {
             val who = character
@@ -1447,16 +1475,13 @@ class ImSessionManager(
             status = statusMessage
             return
         }
-        ui { copy(choosingCharacter = true) }
-        if (remaining.size == 1) {
-            switchToCharacterInternal(remaining[0])
-            return
-        }
+        // Nobody is selected, including when only one character is still saved.
         character = null
         token = null
         sessionId = null
-        ui { copy(characterPickerLocked = true, characterPickerPresented = true) }
+        ui { copy(choosingCharacter = true, characterPickerLocked = true, characterPickerPresented = true) }
         status = "Choose a character."
+        if (screen != screenGeneration) return
         refreshDeviceCharacters()
     }
 
@@ -2224,10 +2249,17 @@ class ImSessionManager(
             )
         }
         install(slot)
+        val screen = screenGeneration
         beginReentry()
         // The new character opens at the bottom; its separator stays but is
         // not eased to (iOS `absorbNewSessionReveal`).
         val outcome = fetchSince(adoptDeath = false, animatedScroll = false)
+        // A newer switch, unlink, or quit owns the screen (Android #14). Do not
+        // retire them or unpark the character this call already left.
+        if (screen != screenGeneration) {
+            cancelReentry()
+            return
+        }
         when (outcome) {
             ResumeOutcome.Superseded -> {
                 // Another switch or a background stop owns the screen now.
@@ -2260,12 +2292,13 @@ class ImSessionManager(
             stopLive()
             return
         }
-        if (token == null) return
+        if (token == null || screen != screenGeneration) return
         persistAccount()
         claimActive()
+        if (screen != screenGeneration) return
         val foreground = inForeground
         setParked(!foreground)
-        if (token == null) return
+        if (token == null || screen != screenGeneration) return
         if (foreground && !desiredParked) startLive()
         val who = character
         if (who != null) status = if (atMenu) "At the menu as $who." else "Playing as $who"
