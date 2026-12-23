@@ -161,7 +161,7 @@ Multi-character and vitals (Milestone 2, iOS `main` plus PR #181 and PR #182):
 
 Lifecycle (`ProcessLifecycleOwner`, port of `sceneWentBackground` / `sceneBecameActive`):
 
-- **Background:** mark the disconnect point, stop the stream and poll, and `POST /park {"parked":true}` so the IM server keeps the MUD session and can push. Parking on the welcome menu unlinks (the server answers `{closed:true}`), and character creation is cancelled unless the emailed-password step is up.
+- **Background:** mark the disconnect point, stop the stream and poll, and `POST /park {"parked":true}` so the IM server keeps the MUD session and can push. Parking on the welcome menu unlinks (the server answers `{closed:true}`). Character creation is kept alive when backgrounded (Android #17, iOS PR #227): the wizard snapshot (without any typed password) is saved so returning or relaunching resumes the same step, and only explicit Cancel or leaving creation in the foreground aborts the draft.
 - **Foreground:** `POST /park {"parked":false}`, catch up with `GET /since/{seq}`, reopen the SSE stream (1 s → 30 s backoff on drops), and `POST /badge/reset`.
 - **Launch:** resume the stored bearer with `GET /since`, fall back to one password re-login, then claim active and unpark.
 - **Logout:** Park and sign out (⋮ menu) keeps the stored pair (Resume parked session); Unlink, at the bottom of the left card while in the game, sends `POST /close`.
@@ -262,7 +262,7 @@ Done (Milestone 1, playable core):
 
 1. HTTP client, server DTOs, outage / 401 / device-limit handling.
 2. Keystore secrets, login, `/since` resume, re-login fallback, park/close, password change.
-3. Character creation wizard, with `DELETE` on cancel (except the emailed-password step).
+3. Character creation wizard, kept alive across backgrounding (snapshot saved without the password) with `DELETE` on explicit cancel.
 4. ANSI transcript, command bar with history, welcome menu.
 5. Live SSE stream, since-poll fallback, lifecycle park/unpark, badge reset.
 

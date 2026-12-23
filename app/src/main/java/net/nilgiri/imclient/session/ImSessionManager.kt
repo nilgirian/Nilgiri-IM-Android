@@ -566,13 +566,14 @@ class ImSessionManager(
     /**
      * The app left the screen (ProcessLifecycleOwner ON_STOP). Parks the
      * session so the server can notify; on the welcome menu this unlinks.
-     * Creation is cancelled unless the password step is up (the player has
-     * to read the email). Port of `sceneWentBackground` and RootView.
+     * Character creation stays open and its snapshot is saved (iOS PR #227,
+     * Android #17) so returning resumes the same step. Port of
+     * `sceneWentBackground` and RootView.
      */
     fun onBackground() {
         if (!inForeground) return
         inForeground = false
-        cancelCharacterCreationIfBackgrounded()
+        noteCreationBackgrounded()
         scope.launch { sceneWentBackground() }
     }
 
@@ -584,6 +585,7 @@ class ImSessionManager(
     fun onForeground() {
         if (inForeground) return
         inForeground = true
+        noteCreationForegrounded()
         scope.launch {
             sceneBecameActive()
             resetServerBadge()
@@ -595,6 +597,14 @@ class ImSessionManager(
     // =====================================================================
 
     private suspend fun restoreOnLaunchInternal() {
+        if (restorePersistedCreation()) {
+            // Init may have loaded a parked character's bearer. Leave that
+            // stored pair in place, but keep it off screen so the wizard is
+            // what the root screen shows (iOS PR #227, Android #17).
+            token = null
+            sessionId = null
+            return
+        }
         discardOrphanedCreation()
         if (token == null || sessionId == null) return
         ui { copy(busy = true) }
@@ -1768,6 +1778,7 @@ class ImSessionManager(
                 creating = true,
             )
         }
+        persistCreationSnapshot()
     }
 
     fun updateCreateName(value: String) = ui { copy(createName = value) }
@@ -1788,9 +1799,9 @@ class ImSessionManager(
     }
 
     /**
-     * Cancel, the creation screen leaving, or the app backgrounding before the
-     * password step. DELETE is fire-and-forget. [becauseAppBackgrounded] picks
-     * the sentence that says the player left the app (iOS PR #214, Android #8).
+     * Cancel, or leaving creation while the app is in front. DELETE is
+     * fire-and-forget. Backgrounding does not call this (iOS PR #227, Android
+     * #17): the open creation stays so the same step is there on return.
      */
     fun cancelCharacterCreation(becauseAppBackgrounded: Boolean = false) {
         val cid = createCid
@@ -1805,11 +1816,22 @@ class ImSessionManager(
         if (cid != null) deleteCreation(cid)
     }
 
-    /** Backgrounding cancels creation, except the password step: the player has to read the email. */
-    fun cancelCharacterCreationIfBackgrounded() {
-        if (current.creating && current.createStep?.isPassword != true) {
-            cancelCharacterCreation(becauseAppBackgrounded = true)
-        }
+    /**
+     * App went to the background during creation. Keep the draft alive and
+     * write the snapshot so a later launch can put the same step back.
+     */
+    fun noteCreationBackgrounded() {
+        if (!current.creating) return
+        persistCreationSnapshot()
+    }
+
+    /**
+     * App returned to the foreground. The in-memory wizard is still open;
+     * a killed process is restored in [restoreOnLaunchInternal].
+     */
+    fun noteCreationForegrounded() {
+        if (!current.creating) return
+        persistCreationSnapshot()
     }
 
     private suspend fun startCreationInternal() {
@@ -1930,6 +1952,7 @@ class ImSessionManager(
                             },
                         )
                     }
+                    persistCreationSnapshot()
                     return
                 }
                 setCreateCid(cid)
@@ -1980,6 +2003,7 @@ class ImSessionManager(
                 characterMissing = false,
             )
         }
+        clearCreationSnapshot()
         name = nextCharacter
         if (!keptPassword.isNullOrEmpty()) {
             password = keptPassword
@@ -2034,6 +2058,7 @@ class ImSessionManager(
                 characterMissing = false,
             )
         }
+        clearCreationSnapshot()
     }
 
     /**
@@ -2067,14 +2092,124 @@ class ImSessionManager(
         } ?: step
         ui { copy(createStep = shown, createStepSerial = createStepSerial + 1) }
         appendCreateLog(shown)
+        persistCreationSnapshot()
     }
 
     private fun setCreateCid(cid: String?) {
         createCid = cid
         store.createCid = cid?.takeIf { it.isNotEmpty() }
+        persistCreationSnapshot()
     }
 
-    /** A creation left open when the app died. Cleared, then DELETE without waiting. */
+    /**
+     * Writes the open wizard so backgrounding or a relaunch can resume it
+     * (iOS PR #227, Android #17). The password the player typed is not stored.
+     */
+    private fun persistCreationSnapshot() {
+        val snap = current
+        if (!snap.creating) {
+            clearCreationSnapshot()
+            return
+        }
+        val json = buildJsonObject {
+            put("name", snap.createName)
+            put("email", snap.createEmail)
+            put(
+                "log",
+                JsonArray(
+                    snap.createLog.map { section ->
+                        buildJsonObject {
+                            put("lines", JsonArray(section.lines.map { JsonPrimitive(it) }))
+                            section.ansiLines?.let { ansi ->
+                                put("ansiLines", JsonArray(ansi.map { JsonPrimitive(it) }))
+                            }
+                        }
+                    },
+                ),
+            )
+            createCid?.takeIf { it.isNotEmpty() }?.let { put("cid", it) }
+            snap.createGreeting?.let { put("greeting", it) }
+            snap.createError?.takeIf { it.isNotEmpty() }?.let { put("createError", it) }
+            snap.createStep?.let { step ->
+                put(
+                    "step",
+                    buildJsonObject {
+                        put("kind", step.kind)
+                        put("label", step.label)
+                        put("info", JsonArray(step.info.map { JsonPrimitive(it) }))
+                        put(
+                            "options",
+                            JsonArray(
+                                step.options.map { option ->
+                                    buildJsonObject {
+                                        put("value", option.value)
+                                        put("label", option.label)
+                                    }
+                                },
+                            ),
+                        )
+                        step.infoAnsi?.let { ansi ->
+                            put("infoAnsi", JsonArray(ansi.map { JsonPrimitive(it) }))
+                        }
+                        step.error?.let { put("error", it) }
+                        step.email?.let { put("email", it) }
+                    },
+                )
+            }
+            createLogBlock?.let { block ->
+                put("logBlock", JsonArray(block.map { JsonPrimitive(it) }))
+            }
+        }
+        store.createSnapshot = json.toString()
+    }
+
+    /**
+     * Puts back a creation that was still open. True when the wizard or the
+     * name form should stay on screen. The server draft is left in place.
+     */
+    private fun restorePersistedCreation(): Boolean {
+        val raw = store.createSnapshot ?: return false
+        val snap = JsonFields.parseObject(api.json, raw) ?: return false
+        createPassword = null
+        val restoredCid = JsonFields.nonBlankString(snap, "cid")
+        if (restoredCid != null) {
+            createCid = restoredCid
+            store.createCid = restoredCid
+        }
+        val restoredStep = CreateStep.parse(snap["step"])
+        val restoredLog = (snap["log"] as? JsonArray)?.mapNotNull { element ->
+            val row = element as? JsonObject ?: return@mapNotNull null
+            CreateLogSection(
+                lines = JsonFields.stringList(row["lines"]).orEmpty(),
+                ansiLines = JsonFields.stringList(row["ansiLines"]),
+            )
+        }.orEmpty()
+        createLogBlock = JsonFields.stringList(snap["logBlock"])
+        ui {
+            copy(
+                creating = true,
+                createName = JsonFields.string(snap, "name").orEmpty(),
+                createEmail = JsonFields.string(snap, "email").orEmpty(),
+                createGreeting = JsonFields.string(snap, "greeting"),
+                createError = JsonFields.string(snap, "createError"),
+                createBusy = false,
+                createStep = restoredStep,
+                createStepSerial = if (restoredStep != null) createStepSerial + 1 else createStepSerial,
+                createLog = restoredLog,
+            )
+        }
+        persistCreationSnapshot()
+        return current.creating
+    }
+
+    private fun clearCreationSnapshot() {
+        store.createSnapshot = null
+    }
+
+    /**
+     * A creation left open when the app died and no snapshot could restore it.
+     * Cleared, then DELETE without waiting.
+     */
     private fun discardOrphanedCreation() {
         val cid = store.createCid ?: return
         store.createCid = null
@@ -2098,9 +2233,11 @@ class ImSessionManager(
         val step = current.createStep
         if (phase == CreatePhase.Start || step == null) {
             ui { copy(createError = message) }
+            persistCreationSnapshot()
             return
         }
         ui { copy(createStep = step.copy(error = message)) }
+        persistCreationSnapshot()
     }
 
     private fun creationEndedMessage(obj: JsonObject): String? {

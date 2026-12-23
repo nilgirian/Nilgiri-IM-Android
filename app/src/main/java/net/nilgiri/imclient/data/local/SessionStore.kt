@@ -35,10 +35,15 @@ class SessionStore(context: Context) {
         get() = prefs.getString(Key.ACTIVE, null)?.takeIf { it.isNotBlank() }
         set(value) = edit(Key.ACTIVE, value)
 
-    /** Open creation draft, so a killed app can DELETE it on the next launch. */
+    /** Open creation draft, so a killed app can resume or DELETE it on the next launch. */
     var createCid: String?
         get() = prefs.getString(Key.CREATE_CID, null)?.takeIf { it.isNotBlank() }
         set(value) = edit(Key.CREATE_CID, value)
+
+    /** Serialized wizard snapshot so backgrounding or a relaunch can resume creation (iOS PR #227, Android #17). */
+    var createSnapshot: String?
+        get() = prefs.getString(Key.CREATE_SNAPSHOT, null)?.takeIf { it.isNotBlank() }
+        set(value) = edit(Key.CREATE_SNAPSHOT, value)
 
     /**
      * Characters this device still holds a bearer for (iOS `im.roster`), on-screen
@@ -169,6 +174,7 @@ class SessionStore(context: Context) {
         const val DISCONNECT_SERVER_MS = "im.disconnectServerMs"
         const val SHOWN_DISCONNECT_MS = "im.shownDisconnectMs"
         const val CREATE_CID = "createCID"
+        const val CREATE_SNAPSHOT = "createSnapshot"
         const val HMV = "im.hmv"
         const val ROSTER = "im.roster"
         const val DISPLAY_NAMES = "im.displayNames"
