@@ -1,5 +1,8 @@
 package net.nilgiri.imclient.data.game
 
+import net.nilgiri.imclient.data.model.LineDto
+import net.nilgiri.imclient.ui.terminal.Ansi
+
 /**
  * One `EXITS_LONG` room listing. Port of iOS `RoomExitListing`.
  * Keys are the move commands (`north` … `down`); a missing key is a
@@ -122,5 +125,135 @@ class RoomExitScan {
             }
             return null
         }
+    }
+}
+
+/**
+ * A long-exit line under `Obvious exits:` in the scrollback (iOS PR #227,
+ * Android #16). The stored MUD text is not edited. Mortal and immortal
+ * listings share the same direction prefix. A closed door's destination is
+ * the keyword in parentheses, including an immortal suffix such as ` [3131]`
+ * or ` (hidden)`. `(too dark to tell)` stays an open exit. The command
+ * matches the compass for an open or dark exit (`east`). A closed door sends
+ * `open <direction>`, which is the Circle form for that exit. The compass
+ * itself still does not send on a closed door.
+ */
+object ScrollbackExit {
+    private val DIRECTIONS = listOf("north", "south", "east", "west", "up", "down")
+    private const val TOO_DARK_TO_TELL = "(too dark to tell)"
+    private const val HIDDEN_SUFFIX = " (hidden)"
+
+    private data class Parsed(val command: String, val closed: Boolean)
+
+    /**
+     * Command for a tap on `lines[index]`, or null when that row is not an
+     * exit under an `Obvious exits:` header.
+     */
+    fun command(lines: List<LineDto>, index: Int): String? {
+        if (index !in lines.indices) return null
+        val row = lines[index]
+        if (row.isSeparator) return null
+        val parsed = parse(plainLine(row)) ?: return null
+        if (!listingContains(lines, index)) return null
+        return if (parsed.closed) "open ${parsed.command}" else parsed.command
+    }
+
+    /**
+     * Walk back over earlier exit lines to the header. A non-exit line
+     * before that header means this row is ordinary scrollback.
+     */
+    private fun listingContains(lines: List<LineDto>, index: Int): Boolean {
+        var cursor = index - 1
+        while (cursor >= 0) {
+            val row = lines[cursor]
+            if (row.isSeparator) return false
+            val plain = plainLine(row)
+            if (plain.isEmpty()) {
+                cursor -= 1
+                continue
+            }
+            if (isHeader(plain)) return true
+            if (parse(plain) != null) {
+                cursor -= 1
+                continue
+            }
+            return false
+        }
+        return false
+    }
+
+    private fun plainLine(line: LineDto): String {
+        val stripped = HmvPrompt.strip(line.text).text
+        val visible = Ansi.strip(stripped)
+        return visible.replace('\n', ' ').replace('\r', ' ').trim()
+    }
+
+    private fun isHeader(line: String): Boolean =
+        line.equals("Obvious exits:", ignoreCase = true)
+
+    /**
+     * Same direction prefix as the compass listing. Closed is decided after
+     * immortal suffixes are peeled, so `(door) [3131]` stays a closed door.
+     */
+    private fun parse(line: String): Parsed? {
+        val folded = line.lowercase()
+        for (command in DIRECTIONS) {
+            if (!folded.startsWith(command)) continue
+            val nameEnd = command.length
+            if (nameEnd >= line.length || !line[nameEnd].isWhitespace()) continue
+            var rest = line.substring(nameEnd).trimStart()
+            if (!rest.startsWith("-")) continue
+            rest = rest.substring(1).trimStart()
+            val destination = rest.trim()
+            if (destination.isEmpty()) continue
+            return Parsed(command, isClosedDoor(destination))
+        }
+        return null
+    }
+
+    /**
+     * Parentheses around the destination, after immortal suffixes, are a
+     * closed door. Darkness is an open exit into an unlit room.
+     */
+    private fun isClosedDoor(destination: String): Boolean {
+        val peeled = peelImmortalSuffixes(destination)
+        val folded = peeled.lowercase()
+        if (folded == TOO_DARK_TO_TELL || folded.startsWith(TOO_DARK_TO_TELL)) return false
+        return peeled.length >= 2 && peeled.first() == '(' && peeled.last() == ')'
+    }
+
+    /**
+     * Drops trailing ` [70]` and ` (hidden)` so the door keyword is what
+     * remains. The displayed line is not changed.
+     */
+    private fun peelImmortalSuffixes(destination: String): String {
+        var text = destination.trim()
+        var changed = true
+        while (changed) {
+            changed = false
+            val stripped = stripTrailingBracket(text)
+            if (stripped != null) {
+                text = stripped
+                changed = true
+                continue
+            }
+            if (text.lowercase().endsWith(HIDDEN_SUFFIX)) {
+                text = text.dropLast(HIDDEN_SUFFIX.length).trim()
+                changed = true
+            }
+        }
+        return text
+    }
+
+    /** ` [3131]` at the end. The brackets hold a room number. */
+    private fun stripTrailingBracket(text: String): String? {
+        if (!text.endsWith("]")) return null
+        val open = text.lastIndexOf('[')
+        if (open < 0) return null
+        val inner = text.substring(open + 1, text.length - 1)
+        if (inner.isEmpty() || !inner.all { it.isDigit() }) return null
+        val head = text.substring(0, open).trim()
+        if (head.isEmpty()) return null
+        return head
     }
 }

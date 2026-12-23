@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -115,6 +115,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import net.nilgiri.imclient.data.game.ScrollbackExit
 import net.nilgiri.imclient.data.local.PlaySettings
 import net.nilgiri.imclient.data.local.PlaySwitch
 import net.nilgiri.imclient.session.CharacterDeletion
@@ -293,6 +294,7 @@ fun TranscriptScreen(
                     state = state,
                     hilite = hilite,
                     onHilite = { hilite = it },
+                    onExitCommand = sendShortcut,
                     launchSplashVisible = launchSplashVisible,
                     onRevealFinished = session::finishResumeReveal,
                     modifier = Modifier.fillMaxSize(),
@@ -555,6 +557,7 @@ private fun Transcript(
     state: SessionUiState,
     hilite: WordHilite?,
     onHilite: (WordHilite?) -> Unit,
+    onExitCommand: (String) -> Unit,
     launchSplashVisible: Boolean,
     onRevealFinished: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -800,13 +803,27 @@ private fun Transcript(
                         }
                     },
             ) {
-                items(rows, key = { it.key }, contentType = { it::class }) { row ->
+                itemsIndexed(rows, key = { _, it -> it.key }, contentType = { _, it -> it::class }) { index, row ->
                     when (row) {
                         is TranscriptRow.Mud -> MudRow(
                             row = row,
                             fontSize = if (row.enlarged) communicationFontSize else fontSize,
                             matrix = matrix,
                             hilite = hilite?.takeIf { it.rowKey == row.key },
+                            onExitTap = {
+                                val lineIndex = if (index in state.lines.indices && state.lines[index].id == row.key) {
+                                    index
+                                } else {
+                                    state.lines.indexOfFirst { it.id == row.key }
+                                }
+                                val command = ScrollbackExit.command(state.lines, lineIndex)
+                                if (command != null) {
+                                    onExitCommand(command)
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                             onWordTap = { hit, top, bottom ->
                                 val current = hilite
                                 // The same word again clears it; another word moves it.
@@ -886,8 +903,10 @@ private data class WordHilite(
 private val HiliteFill = Color(red = 0.98f, green = 0.80f, blue = 0.22f, alpha = 0.45f)
 
 /**
- * One MUD line. A quick tap on a word hilites it: the wash is painted
- * behind the glyphs and the line itself is not edited.
+ * One MUD line. A quick tap on a word hilites it (the wash is painted behind
+ * the glyphs and the line itself is not edited); tapping an exit row under
+ * `Obvious exits:` sends that direction (or `open <direction>` for a closed
+ * door) instead of hiliting, unless the tap is un-hiliting the active word.
  */
 @Composable
 private fun MudRow(
@@ -895,6 +914,7 @@ private fun MudRow(
     fontSize: TextUnit,
     matrix: Boolean,
     hilite: WordHilite?,
+    onExitTap: () -> Boolean,
     onWordTap: (TranscriptWord.Hit, Float, Float) -> Unit,
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -902,6 +922,8 @@ private fun MudRow(
     val density = LocalDensity.current
     val slopX = with(density) { 2.dp.toPx() }
     val slopY = with(density) { 3.dp.toPx() }
+    val currentHilite by rememberUpdatedState(hilite)
+    val currentOnExitTap by rememberUpdatedState(onExitTap)
     val currentOnWordTap by rememberUpdatedState(onWordTap)
     Text(
         text = row.text,
@@ -950,7 +972,17 @@ private fun MudRow(
                             position.y >= box.top - slopY && position.y <= box.bottom + slopY
                     }
                 } ?: return@quickTap
-                val hit = TranscriptWord.span(text, index) ?: return@quickTap
+                val hit = TranscriptWord.span(text, index)
+                val active = currentHilite
+                // Standing rule: tapping the currently hilited word unhilites it first.
+                if (hit != null && active != null && active.start == hit.start && active.end == hit.end) {
+                    val top = result.getLineTop(result.getLineForOffset(hit.start))
+                    val bottom = result.getLineBottom(result.getLineForOffset(hit.end - 1))
+                    currentOnWordTap(hit, top, bottom)
+                    return@quickTap
+                }
+                if (currentOnExitTap()) return@quickTap
+                if (hit == null) return@quickTap
                 val top = result.getLineTop(result.getLineForOffset(hit.start))
                 val bottom = result.getLineBottom(result.getLineForOffset(hit.end - 1))
                 currentOnWordTap(hit, top, bottom)
