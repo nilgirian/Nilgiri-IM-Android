@@ -2,6 +2,7 @@ package net.nilgiri.imclient.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,7 +32,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,9 +42,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import net.nilgiri.imclient.data.model.CreateOption
 import net.nilgiri.imclient.data.model.CreateStep
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.SessionUiState
@@ -245,16 +245,9 @@ private fun ChoiceStepPanel(
     maxHeight: Dp,
 ) {
     // Reset for every decoded step, including a reroll with the same question.
-    var selectedIndex by rememberSaveable(state.createStepSerial) { mutableStateOf(-1) }
     var textAnswer by rememberSaveable(state.createStepSerial) { mutableStateOf("") }
-    val choices = step.choices
-    val answer = when {
-        step.isText -> textAnswer
-        selectedIndex in choices.indices -> choices[selectedIndex].value
-        else -> ""
-    }
-    val submit = {
-        if (!state.createBusy && answer.isNotEmpty()) session.answerCharacterCreation(answer)
+    val submit: (String) -> Unit = { value ->
+        if (!state.createBusy && value.isNotEmpty()) session.answerCharacterCreation(value)
     }
     Column(
         modifier = Modifier
@@ -270,46 +263,102 @@ private fun ChoiceStepPanel(
         if (!error.isNullOrEmpty()) {
             Text(error, color = NilgiriError, style = MaterialTheme.typography.bodyMedium)
         }
-        if (step.isText) {
-            OutlinedTextField(
-                value = textAnswer,
-                onValueChange = { textAnswer = it },
-                placeholder = { Text("Answer") },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TerminalFont, fontSize = 16.sp),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Next,
-                ),
-                keyboardActions = KeyboardActions(onAny = { submit() }),
-                modifier = Modifier.fillMaxWidth(),
+        when {
+            step.isText -> {
+                OutlinedTextField(
+                    value = textAnswer,
+                    onValueChange = { textAnswer = it },
+                    placeholder = { Text("Answer") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = TerminalFont, fontSize = 16.sp),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(onAny = { submit(textAnswer) }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ProgressButton(
+                    label = "Next",
+                    busy = state.createBusy,
+                    enabled = !state.createBusy && textAnswer.isNotEmpty(),
+                    onClick = { submit(textAnswer) },
+                )
+            }
+            isYesNo(step) -> YesNoButtons(step = step, busy = state.createBusy, onSelect = submit)
+            else -> ChoiceButtons(step = step, busy = state.createBusy, onSelect = submit)
+        }
+    }
+}
+
+/** Yes and No send immediately (iOS PR #227, Android #18). Confirm steps with no options use these. */
+private fun isYesNo(step: CreateStep): Boolean {
+    val choices = step.choices
+    if (choices.size != 2) return step.isConfirm && choices.isEmpty()
+    val values = choices.map { it.value.trim().lowercase() }.toSet()
+    return values == setOf("yes", "no")
+}
+
+private fun yesNoChoices(step: CreateStep): List<CreateOption> {
+    val choices = step.choices
+    if (choices.isEmpty()) {
+        return listOf(CreateOption("yes", "Yes"), CreateOption("no", "No"))
+    }
+    val yes = choices.firstOrNull { it.value.trim().lowercase() == "yes" }
+    val no = choices.firstOrNull { it.value.trim().lowercase() == "no" }
+    return listOfNotNull(yes, no)
+}
+
+/** Button chrome. The value sent is still the server's `yes` or `no`. */
+private fun yesNoTitle(option: CreateOption): String = when (option.value.trim().lowercase()) {
+    "yes" -> "Yes"
+    "no" -> "No"
+    else -> option.label
+}
+
+@Composable
+private fun YesNoButtons(step: CreateStep, busy: Boolean, onSelect: (String) -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        yesNoChoices(step).forEach { option ->
+            ProgressButton(
+                label = yesNoTitle(option),
+                busy = busy,
+                enabled = !busy,
+                onClick = { onSelect(option.value) },
+                modifier = Modifier.weight(1f),
             )
-        } else {
-            choices.forEachIndexed { index, option ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .selectable(
-                            selected = selectedIndex == index,
-                            role = Role.RadioButton,
-                            onClick = { selectedIndex = index },
-                        )
-                        .padding(vertical = 2.dp),
-                ) {
-                    RadioButton(selected = selectedIndex == index, onClick = null)
-                    Spacer(Modifier.size(10.dp))
-                    Text(option.label, color = CreationInk, modifier = Modifier.weight(1f))
-                }
+        }
+    }
+}
+
+/** Other discrete questions. The tap sends that choice; Next is not shown. */
+@Composable
+private fun ChoiceButtons(step: CreateStep, busy: Boolean, onSelect: (String) -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
+    step.choices.forEach { option ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(Color.Black.copy(alpha = 0.35f), shape)
+                .clickable(enabled = !busy) { onSelect(option.value) }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Text(option.label, color = CreationInk, modifier = Modifier.weight(1f))
+            if (busy) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
-        ProgressButton(
-            label = "Next",
-            busy = state.createBusy,
-            enabled = !state.createBusy && answer.isNotEmpty(),
-            onClick = submit,
-        )
     }
 }
 

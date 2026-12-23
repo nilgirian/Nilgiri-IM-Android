@@ -238,7 +238,7 @@ JSON `Content-Type` is `application/json`. Authenticated session calls send `Aut
 
 **DeviceCharacterList:** `limit` (default 6), `count`, `deviceBound`, `characters[]` with `sessionId`, `character`, `active`
 
-**CreateStep:** `kind`, `label`, `info` (string or array of lines), `infoAnsi?`, `options` (strings or `{value, label}` / `text`), `error?`, `email?`. Kinds used by the iOS client: `text`, `password`, `confirm` (yes/no when no options are sent). A body that includes `token` is a finished login and starts the normal session.
+**CreateStep:** `kind`, `label`, `info` (string or array of lines), `infoAnsi?`, `options` (strings or `{value, label}` / `text`), `error?`, `email?`. Kinds used by the iOS client: `text`, `password`, `confirm` (yes/no when no options are sent). Yes/No steps use direct **Yes** / **No** buttons and other discrete choices submit immediately on tap without a Next button (Android #18, iOS PR #227); free-text and password steps keep their input field and Next. A body that includes `token` is a finished login and starts the normal session.
 
 **Menu flag:** boolean `menu` wins when both are present; `state` is `menu` or `playing`. Fresh login and finished creation land on the welcome menu. A linkdead reattach already in the game is playing.
 
