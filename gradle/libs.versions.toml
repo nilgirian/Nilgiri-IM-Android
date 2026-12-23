@@ -1,6 +1,6 @@
 [versions]
 # Pinned because Compose BOM 2026.08+ requires compileSdk 37 and AGP 9.1+.
-# compileSdk/targetSdk 36 is supported by this BOM and by AGP 8.13.2.
+# compileSdk/targetSdk 36 is supported by this BOM and by AGP 9.5.3.
 agp = "9.5.3"
 kotlin = "2.2.21"
 composeBom = "2026.06.01"
@@ -38,7 +38,6 @@ firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }

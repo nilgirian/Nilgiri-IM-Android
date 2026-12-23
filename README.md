@@ -47,7 +47,7 @@ On Android 13+ the app asks once for the notification permission after the first
 
 ### Build warnings (Android #2)
 
-With the repo's own `gradle.properties` and AGP 8.13.2, `assembleDebug` and `bundleRelease` build with no project-side warnings (checked with `--warning-mode all`). The Kotlin JVM target is set with `kotlin { compilerOptions { jvmTarget } }` instead of the deprecated `kotlinOptions`. FCM's token API (`onNewToken`, `FirebaseMessaging.token`) is deprecated in firebase-messaging 25.1 in favour of Installation-ID registration; it stays, annotated, because the IM server sends to FCM registration tokens. The `android.newDsl`, `android.builtInKotlin` and similar `gradle.properties` warnings come from AGP 9 / a local `gradle.properties`, not from this repo.
+With AGP 9.5.3 and Gradle 9.6.0, `assembleDebug` and `bundleRelease` build with no project-side warnings (checked with `--warning-mode all`). The project uses AGP 9's built-in Kotlin (no separate `org.jetbrains.kotlin.android` plugin) and new `ApplicationExtension` DSL, with the deprecated AGP 8 compatibility opt-out flags removed from `gradle.properties` and Gradle's configuration cache enabled. The Kotlin JVM target is set with `kotlin { compilerOptions { jvmTarget } }` instead of the deprecated `kotlinOptions`. FCM's token API (`onNewToken`, `FirebaseMessaging.token`) is deprecated in firebase-messaging 25.1 in favour of Installation-ID registration; it stays, annotated, because the IM server sends to FCM registration tokens.
 
 ### Signed release APK (no Android Studio)
 
