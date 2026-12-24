@@ -135,15 +135,17 @@ class RoomExitScan {
  * the keyword in parentheses, including an immortal suffix such as ` [3131]`
  * or ` (hidden)`. `(too dark to tell)` stays an open exit. The command
  * matches the compass for an open or dark exit (`east`). A closed door sends
- * `open <direction>`, which is the Circle form for that exit. The compass
- * itself still does not send on a closed door.
+ * `open <keyword> <direction>` (e.g. `open door west`, or `open iron north`
+ * for `(iron gate)`), matching Neo-Nilgiri's `Move.cmdOpen`, which reads
+ * `token[0]` as the door keyword (`Keywords.startsWith`) and `token[1]` as the
+ * direction. The compass itself still does not send on a closed door.
  */
 object ScrollbackExit {
     private val DIRECTIONS = listOf("north", "south", "east", "west", "up", "down")
     private const val TOO_DARK_TO_TELL = "(too dark to tell)"
     private const val HIDDEN_SUFFIX = " (hidden)"
 
-    private data class Parsed(val command: String, val closed: Boolean)
+    private data class Parsed(val command: String, val doorKeyword: String?)
 
     /**
      * Command for a tap on `lines[index]`, or null when that row is not an
@@ -155,7 +157,8 @@ object ScrollbackExit {
         if (row.isSeparator) return null
         val parsed = parse(plainLine(row)) ?: return null
         if (!listingContains(lines, index)) return null
-        return if (parsed.closed) "open ${parsed.command}" else parsed.command
+        val door = parsed.doorKeyword
+        return if (door != null) "open $door ${parsed.command}" else parsed.command
     }
 
     /**
@@ -206,20 +209,26 @@ object ScrollbackExit {
             rest = rest.substring(1).trimStart()
             val destination = rest.trim()
             if (destination.isEmpty()) continue
-            return Parsed(command, isClosedDoor(destination))
+            return Parsed(command, closedDoorKeyword(destination))
         }
         return null
     }
 
     /**
-     * Parentheses around the destination, after immortal suffixes, are a
-     * closed door. Darkness is an open exit into an unlit room.
+     * Extracts the door keyword from a parenthesized closed-door destination
+     * after immortal suffixes are peeled (e.g. `(door) [3131]` -> `"door"`,
+     * `(iron gate)` -> `"iron"` so `open <keyword> <direction>` passes the
+     * direction as `token[1]` to Neo-Nilgiri's `cmdOpen`). Darkness stays an
+     * open exit (returns null).
      */
-    private fun isClosedDoor(destination: String): Boolean {
+    private fun closedDoorKeyword(destination: String): String? {
         val peeled = peelImmortalSuffixes(destination)
         val folded = peeled.lowercase()
-        if (folded == TOO_DARK_TO_TELL || folded.startsWith(TOO_DARK_TO_TELL)) return false
-        return peeled.length >= 2 && peeled.first() == '(' && peeled.last() == ')'
+        if (folded == TOO_DARK_TO_TELL || folded.startsWith(TOO_DARK_TO_TELL)) return null
+        if (peeled.length < 2 || peeled.first() != '(' || peeled.last() != ')') return null
+        val inner = peeled.substring(1, peeled.length - 1).trim()
+        if (inner.isEmpty()) return null
+        return inner.takeWhile { !it.isWhitespace() }.ifEmpty { null }
     }
 
     /**

@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.text.InputType
 import android.view.KeyCharacterMap
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -294,7 +295,15 @@ fun TranscriptScreen(
                     state = state,
                     hilite = hilite,
                     onHilite = { hilite = it },
-                    onExitCommand = sendShortcut,
+                    onExitCommand = { command ->
+                        val trimmed = command.trim()
+                        if (!inputLocked && trimmed.isNotEmpty()) {
+                            session.sendDirect(trimmed)
+                            true
+                        } else {
+                            false
+                        }
+                    },
                     launchSplashVisible = launchSplashVisible,
                     onRevealFinished = session::finishResumeReveal,
                     modifier = Modifier.fillMaxSize(),
@@ -557,7 +566,7 @@ private fun Transcript(
     state: SessionUiState,
     hilite: WordHilite?,
     onHilite: (WordHilite?) -> Unit,
-    onExitCommand: (String) -> Unit,
+    onExitCommand: (String) -> Boolean,
     launchSplashVisible: Boolean,
     onRevealFinished: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -817,12 +826,7 @@ private fun Transcript(
                                     state.lines.indexOfFirst { it.id == row.key }
                                 }
                                 val command = ScrollbackExit.command(state.lines, lineIndex)
-                                if (command != null) {
-                                    onExitCommand(command)
-                                    true
-                                } else {
-                                    false
-                                }
+                                command != null && onExitCommand(command)
                             },
                             onWordTap = { hit, top, bottom ->
                                 val current = hilite
@@ -902,6 +906,10 @@ private data class WordHilite(
 /** iOS `hiliteFill`: a yellow wash behind the glyphs (green in Matrix Mode). */
 private val HiliteFill = Color(red = 0.98f, green = 0.80f, blue = 0.22f, alpha = 0.45f)
 
+/** Brief (~250 ms) brighten flash behind a tapped scrollback exit row (Android #16). */
+private const val EXIT_TAP_FLASH_MS = 250
+private val ExitTapFlashColor = Color.White.copy(alpha = 0.24f)
+
 /**
  * One MUD line. A quick tap on a word hilites it (the wash is painted behind
  * the glyphs and the line itself is not edited); tapping an exit row under
@@ -918,7 +926,15 @@ private fun MudRow(
     onWordTap: (TranscriptWord.Hit, Float, Float) -> Unit,
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var exitFlashTick by remember(row.key) { mutableIntStateOf(0) }
+    val exitFlashAlpha = remember(row.key) { Animatable(0f) }
+    LaunchedEffect(exitFlashTick) {
+        if (exitFlashTick == 0) return@LaunchedEffect
+        exitFlashAlpha.snapTo(1f)
+        exitFlashAlpha.animateTo(0f, tween(durationMillis = EXIT_TAP_FLASH_MS))
+    }
     val wash = MatrixShade.display(HiliteFill, matrix)
+    val exitFlashWash = MatrixShade.display(ExitTapFlashColor, matrix)
     val density = LocalDensity.current
     val slopX = with(density) { 2.dp.toPx() }
     val slopY = with(density) { 3.dp.toPx() }
@@ -936,6 +952,13 @@ private fun MudRow(
         modifier = Modifier
             .fillMaxWidth()
             .drawBehind {
+                val flash = exitFlashAlpha.value
+                if (flash > 0f) {
+                    drawRoundRect(
+                        color = exitFlashWash.copy(alpha = exitFlashWash.alpha * flash),
+                        cornerRadius = CornerRadius(4.dp.toPx()),
+                    )
+                }
                 val result = layout ?: return@drawBehind
                 val word = hilite ?: return@drawBehind
                 val length = result.layoutInput.text.length
@@ -981,7 +1004,10 @@ private fun MudRow(
                     currentOnWordTap(hit, top, bottom)
                     return@quickTap
                 }
-                if (currentOnExitTap()) return@quickTap
+                if (currentOnExitTap()) {
+                    exitFlashTick++
+                    return@quickTap
+                }
                 if (hit == null) return@quickTap
                 val top = result.getLineTop(result.getLineForOffset(hit.start))
                 val bottom = result.getLineBottom(result.getLineForOffset(hit.end - 1))
