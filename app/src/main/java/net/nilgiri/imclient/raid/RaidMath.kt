@@ -551,6 +551,19 @@ object RaidMath {
         0f, 0f, 0f, 1f,
     )
 
+    /**
+     * Filament Y rotation used by the raid viewport. Column 0 is
+     * `(cos(yaw), 0, -sin(yaw))`, so aligning local `+X` with world facing
+     * `(cos(facing), 0, +sin(facing))` requires `yaw = -facing`.
+     */
+    fun filamentYaw(facing: Double): Double = -facing
+
+    /** World direction of local `+X` after [filamentYaw] / `rotationY(-facing)`. */
+    fun filamentFrontDirection(facing: Double): Pair<Double, Double> {
+        val yaw = filamentYaw(facing)
+        return cos(yaw) to -sin(yaw)
+    }
+
     fun wrapAngle(radians: Double): Double {
         var angle = radians
         while (angle > PI) angle -= 2 * PI

@@ -372,7 +372,9 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         visual.frontInstance.setParameter("roughness", 0.4f)
         visual.frontInstance.setParameter("metallic", 0.0f)
 
-        val yaw = entity.facing.toFloat()
+        // rotationY maps local +X to (cos(yaw), 0, -sin(yaw)). Negate facing so
+        // the yellow front lands on world (cos(facing), 0, +sin(facing)).
+        val yaw = -entity.facing.toFloat()
         val root = translation(entity.x.toFloat(), entity.y.toFloat(), entity.z.toFloat()) * rotationY(yaw)
         val fallen = entity.isFallen && (entity.kind == RaidEntityKind.player || entity.kind == RaidEntityKind.mob || entity.kind == RaidEntityKind.corpse)
         val bodyPose = if (fallen) {

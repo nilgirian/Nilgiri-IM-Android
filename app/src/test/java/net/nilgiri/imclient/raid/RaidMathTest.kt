@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -152,6 +153,22 @@ class RaidMathTest {
         assertEquals(0.5f, mesh.positions[10], 0f)
         assertEquals(0f, mesh.uvs[6], 0f) // TL u
         assertEquals(1f, mesh.uvs[7], 0f) // TL v
+    }
+
+    @Test
+    fun rotationYNegatedFacingMapsLocalXToWorldFacing() {
+        val headings = listOf(0.0, PI / 2, PI, -PI / 2)
+        for (facing in headings) {
+            val yaw = RaidMath.filamentYaw(facing)
+            // rotationY column 0: (cos(yaw), 0, -sin(yaw))
+            val worldX = cos(yaw)
+            val worldZ = -sin(yaw)
+            assertEquals(cos(facing), worldX, 1e-9)
+            assertEquals(sin(facing), worldZ, 1e-9)
+            val front = RaidMath.filamentFrontDirection(facing)
+            assertEquals(cos(facing), front.first, 1e-9)
+            assertEquals(sin(facing), front.second, 1e-9)
+        }
     }
 
     @Test
