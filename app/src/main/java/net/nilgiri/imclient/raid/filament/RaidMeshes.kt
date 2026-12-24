@@ -137,10 +137,10 @@ object RaidMeshes {
             0f, 0f, 1f,
             0f, 0f, 1f,
         )
-        // Tab M8 / Filament 1.71.6 empirically needs both axes flipped from the
-        // naive Bitmap mapping, otherwise labels render as a 180° flip.
-        // BL (-hw,-hh)->(1,0), BR (+hw,-hh)->(0,0), TR (+hw,+hh)->(0,1), TL (-hw,+hh)->(1,1).
-        val uvs = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 1f, 1f)
+        // Tab M8 labels are upright after the previous V flip; only U needs to
+        // be flipped so text reads left-to-right instead of mirrored.
+        // BL (-hw,-hh)->(0,0), BR (+hw,-hh)->(1,0), TR (+hw,+hh)->(1,1), TL (-hw,+hh)->(0,1).
+        val uvs = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
         val indices = intArrayOf(0, 1, 2, 0, 2, 3)
         return RaidMesh(positions, normals, uvs, indices, indices.size, 0)
     }

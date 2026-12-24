@@ -133,24 +133,24 @@ class RaidMathTest {
         assertEquals(camera[10], billboard[10], 1e-5f)
         assertTrue("billboard up must keep a positive world-up component", billboard[5] > 0f)
 
-        // Unit 1×1 quad. Tab M8 Filament upload needs both U and V flipped so
-        // labels read upright and left-to-right: BL=(1,0), BR=(0,0), TR=(0,1), TL=(1,1).
+        // Unit 1×1 quad. V stays flipped for upright text; U is flipped so
+        // labels read left-to-right: BL=(0,0), BR=(1,0), TR=(1,1), TL=(0,1).
         val mesh = net.nilgiri.imclient.raid.filament.RaidMeshes.billboard(1f, 1f)
         assertEquals(-0.5f, mesh.positions[0], 0f)
         assertEquals(-0.5f, mesh.positions[1], 0f)
-        assertEquals(1f, mesh.uvs[0], 0f) // BL u
+        assertEquals(0f, mesh.uvs[0], 0f) // BL u
         assertEquals(0f, mesh.uvs[1], 0f) // BL v
         assertEquals(0.5f, mesh.positions[3], 0f)
         assertEquals(-0.5f, mesh.positions[4], 0f)
-        assertEquals(0f, mesh.uvs[2], 0f) // BR u
+        assertEquals(1f, mesh.uvs[2], 0f) // BR u
         assertEquals(0f, mesh.uvs[3], 0f) // BR v
         assertEquals(0.5f, mesh.positions[6], 0f)
         assertEquals(0.5f, mesh.positions[7], 0f)
-        assertEquals(0f, mesh.uvs[4], 0f) // TR u
+        assertEquals(1f, mesh.uvs[4], 0f) // TR u
         assertEquals(1f, mesh.uvs[5], 0f) // TR v
         assertEquals(-0.5f, mesh.positions[9], 0f)
         assertEquals(0.5f, mesh.positions[10], 0f)
-        assertEquals(1f, mesh.uvs[6], 0f) // TL u
+        assertEquals(0f, mesh.uvs[6], 0f) // TL u
         assertEquals(1f, mesh.uvs[7], 0f) // TL v
     }
 
