@@ -80,8 +80,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     var onTapEntity: ((String) -> Unit)? = null
 
     companion object {
-        /** ~27% smaller than the original 4.4 ft nameplate. */
-        const val LABEL_WORLD_HEIGHT = 3.2f
+        /** World height of a nameplate after scaling the unit 1×1 billboard quad. */
+        const val LABEL_WORLD_HEIGHT = 3.8f
         const val LABEL_CLEARANCE = 0.45f
 
         init {
@@ -346,7 +346,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val frontInstance = litColor.createInstance()
         val renderable = addMesh(mesh, bodyInstance, if (mesh.frontIndexCount > 0) frontInstance else null)
         val labelInstance = unlitBillboard.createInstance()
-        val label = addMesh(RaidMeshes.billboard(LABEL_WORLD_HEIGHT, LABEL_WORLD_HEIGHT), labelInstance)
+        val label = addMesh(RaidMeshes.billboard(1f, 1f), labelInstance)
         return EntityVisual(entity.id, renderable, label, bodyInstance, frontInstance, labelInstance, meshKey(entity), "")
     }
 
