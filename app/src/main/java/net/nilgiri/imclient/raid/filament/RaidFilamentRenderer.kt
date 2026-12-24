@@ -1,0 +1,804 @@
+package net.nilgiri.imclient.raid.filament
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.view.Choreographer
+import android.view.Surface
+import android.view.SurfaceView
+import com.google.android.filament.Box
+import com.google.android.filament.Camera
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
+import com.google.android.filament.IndexBuffer
+import com.google.android.filament.IndirectLight
+import com.google.android.filament.LightManager
+import com.google.android.filament.Material
+import com.google.android.filament.MaterialInstance
+import com.google.android.filament.RenderableManager
+import com.google.android.filament.Renderer
+import com.google.android.filament.Scene
+import com.google.android.filament.SwapChain
+import com.google.android.filament.Texture
+import com.google.android.filament.TextureSampler
+import com.google.android.filament.VertexBuffer
+import com.google.android.filament.View
+import com.google.android.filament.Viewport
+import com.google.android.filament.android.UiHelper
+import com.google.android.filament.utils.Utils
+import net.nilgiri.imclient.raid.RaidCameraMode
+import net.nilgiri.imclient.raid.RaidEntity
+import net.nilgiri.imclient.raid.RaidEntityKind
+import net.nilgiri.imclient.raid.RaidMath
+import net.nilgiri.imclient.raid.RaidPerimeterWall
+import net.nilgiri.imclient.raid.RaidUiState
+import net.nilgiri.imclient.raid.RaidWorld
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCallback {
+    private val engine: Engine
+    private val renderer: Renderer
+    private val scene: Scene
+    private val view: View
+    private val camera: Camera
+    private val cameraEntity: Int
+    private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
+    private var swapChain: SwapChain? = null
+    private var surfaceView: SurfaceView? = null
+    private var viewportWidth = 1
+    private var viewportHeight = 1
+
+    private lateinit var litColor: Material
+    private lateinit var litTexture: Material
+    private lateinit var litTextureFade: Material
+    private lateinit var unlitBillboard: Material
+    private lateinit var unlitColor: Material
+
+    private var hexTexture: Texture? = null
+    private var brickTexture: Texture? = null
+    private val sampler = TextureSampler(
+        TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+        TextureSampler.MagFilter.LINEAR,
+        TextureSampler.WrapMode.REPEAT,
+    )
+    private val clampSampler = TextureSampler(
+        TextureSampler.MinFilter.LINEAR,
+        TextureSampler.MagFilter.LINEAR,
+        TextureSampler.WrapMode.CLAMP_TO_EDGE,
+    )
+
+    private val gpuMeshes = mutableListOf<GpuMesh>()
+    private val entities = mutableMapOf<String, EntityVisual>()
+    private var floorEntity = 0
+    private var wallEntities = mutableMapOf<RaidPerimeterWall, Int>()
+    private var wallFadeInstances = mutableMapOf<RaidPerimeterWall, MaterialInstance>()
+    private var wallOpaqueInstances = mutableMapOf<RaidPerimeterWall, MaterialInstance>()
+    private var targetRing = 0
+    private var aoeRing = 0
+    private var mapLength = 0.0
+    private var mapWidth = 0.0
+    private var latest: RaidUiState? = null
+    private val labelCache = mutableMapOf<String, Pair<Texture, Float>>()
+    private val retainedBuffers = mutableListOf<ByteBuffer>()
+
+    var onTapEntity: ((String) -> Unit)? = null
+
+    init {
+        Utils.init()
+        engine = Engine.create()
+        renderer = engine.createRenderer()
+        scene = engine.createScene()
+        view = engine.createView()
+        cameraEntity = EntityManager.get().create()
+        camera = engine.createCamera(cameraEntity)
+        view.scene = scene
+        view.camera = camera
+        view.isPostProcessingEnabled = false
+        renderer.clearOptions = Renderer.ClearOptions().apply {
+            clear = true
+            clearColor = doubleArrayOf(0.08, 0.10, 0.14, 1.0)
+        }
+        loadMaterials()
+        hexTexture = uploadBitmap(RaidTextures.hexFloor(), mipmaps = true)
+        brickTexture = uploadBitmap(RaidTextures.brickWall(), mipmaps = true)
+        addLights()
+        targetRing = addMesh(RaidMeshes.ring(1f, 0.08f), unlitColor.createInstance().also {
+            it.setParameter("baseColor", 1f, 0.92f, 0.2f, 0.9f)
+        })
+        aoeRing = addMesh(RaidMeshes.ring(1f, 0.12f), unlitColor.createInstance().also {
+            it.setParameter("baseColor", 1f, 0.55f, 0.15f, 0.7f)
+        })
+        setVisible(targetRing, false)
+        setVisible(aoeRing, false)
+    }
+
+    fun attach(surfaceView: SurfaceView) {
+        this.surfaceView = surfaceView
+        uiHelper.renderCallback = object : UiHelper.RendererCallback {
+            override fun onNativeWindowChanged(surface: Surface) {
+                swapChain?.let { engine.destroySwapChain(it) }
+                swapChain = engine.createSwapChain(surface, uiHelper.swapChainFlags)
+            }
+
+            override fun onDetachedFromSurface() {
+                swapChain?.let {
+                    engine.destroySwapChain(it)
+                    engine.flushAndWait()
+                    swapChain = null
+                }
+            }
+
+            override fun onResized(width: Int, height: Int) {
+                viewportWidth = max(width, 1)
+                viewportHeight = max(height, 1)
+                view.viewport = Viewport(0, 0, viewportWidth, viewportHeight)
+                applyProjection()
+            }
+        }
+        uiHelper.attachTo(surfaceView)
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    fun detach() {
+        Choreographer.getInstance().removeFrameCallback(this)
+        uiHelper.detach()
+    }
+
+    fun apply(state: RaidUiState) {
+        latest = state
+        val world = state.world
+        if (world.map.length != mapLength || world.map.width != mapWidth || floorEntity == 0) {
+            rebuildMap(world)
+        }
+        val now = System.currentTimeMillis() / 1000.0
+        val seen = mutableSetOf<String>()
+        for (entity in world.entities) {
+            seen += entity.id
+            val visual = entities.getOrPut(entity.id) { createEntity(entity) }
+            updateEntity(visual, entity, world, state, now)
+        }
+        val gone = entities.keys.filter { it !in seen }
+        for (id in gone) {
+            entities.remove(id)?.let { destroyVisual(it) }
+        }
+        val targeted = world.targetedId?.let { world.entity(it) }
+        if (targeted != null) {
+            setVisible(targetRing, true)
+            val scale = (max(targeted.radius, 1.0) + 0.6).toFloat()
+            setTransform(targetRing, translation(targeted.x.toFloat(), 0.08f, targeted.z.toFloat()) * scaleMatrix(scale, 1f, scale))
+        } else {
+            setVisible(targetRing, false)
+        }
+        val aoe = world.aoeVisual
+        if (aoe != null) {
+            setVisible(aoeRing, true)
+            setTransform(aoeRing, translation(aoe.x.toFloat(), 0.12f, aoe.z.toFloat()) * scaleMatrix(aoe.radius.toFloat(), 1f, aoe.radius.toFloat()))
+        } else {
+            setVisible(aoeRing, false)
+        }
+        updateCamera(state)
+    }
+
+    fun tap(x: Float, y: Float) {
+        val state = latest ?: return
+        val ray = screenRay(x, y, state) ?: return
+        var bestId: String? = null
+        var bestT = Float.POSITIVE_INFINITY
+        for (entity in state.world.entities) {
+            val t = hitEntity(ray, entity) ?: continue
+            if (t < bestT) {
+                bestT = t
+                bestId = entity.id
+            }
+        }
+        bestId?.let { onTapEntity?.invoke(it) }
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        Choreographer.getInstance().postFrameCallback(this)
+        val chain = swapChain ?: return
+        if (!uiHelper.isReadyToRender) return
+        if (renderer.beginFrame(chain, frameTimeNanos)) {
+            renderer.render(view)
+            renderer.endFrame()
+        }
+    }
+
+    fun destroy() {
+        detach()
+        entities.values.forEach { destroyVisual(it) }
+        entities.clear()
+        gpuMeshes.forEach { mesh ->
+            engine.destroyEntity(mesh.entity)
+            engine.destroyVertexBuffer(mesh.vb)
+            engine.destroyIndexBuffer(mesh.ib)
+            mesh.instances.forEach { engine.destroyMaterialInstance(it) }
+        }
+        gpuMeshes.clear()
+        hexTexture?.let { engine.destroyTexture(it) }
+        brickTexture?.let { engine.destroyTexture(it) }
+        labelCache.values.forEach { engine.destroyTexture(it.first) }
+        if (::litColor.isInitialized) engine.destroyMaterial(litColor)
+        if (::litTexture.isInitialized) engine.destroyMaterial(litTexture)
+        if (::litTextureFade.isInitialized) engine.destroyMaterial(litTextureFade)
+        if (::unlitBillboard.isInitialized) engine.destroyMaterial(unlitBillboard)
+        if (::unlitColor.isInitialized) engine.destroyMaterial(unlitColor)
+        engine.destroyCameraComponent(cameraEntity)
+        EntityManager.get().destroy(cameraEntity)
+        engine.destroyRenderer(renderer)
+        engine.destroyView(view)
+        engine.destroyScene(scene)
+        engine.destroy()
+    }
+
+    private fun loadMaterials() {
+        litColor = loadMaterial("materials/raidLitColor.filamat")
+        litTexture = loadMaterial("materials/raidLitTexture.filamat")
+        litTextureFade = loadMaterial("materials/raidLitTextureFade.filamat")
+        unlitBillboard = loadMaterial("materials/raidUnlitBillboard.filamat")
+        unlitColor = loadMaterial("materials/raidUnlitColor.filamat")
+    }
+
+    private fun loadMaterial(path: String): Material {
+        val bytes = context.assets.open(path).use { it.readBytes() }
+        val buffer = ByteBuffer.wrap(bytes)
+        return Material.Builder().payload(buffer, bytes.size).build(engine)
+    }
+
+    private fun addLights() {
+        val sun = EntityManager.get().create()
+        LightManager.Builder(LightManager.Type.DIRECTIONAL)
+            .color(1.0f, 0.96f, 0.90f)
+            .intensity(80_000f)
+            .direction(0.35f, -1.0f, -0.25f)
+            .castShadows(false)
+            .build(engine, sun)
+        scene.addEntity(sun)
+
+        val fill = EntityManager.get().create()
+        LightManager.Builder(LightManager.Type.DIRECTIONAL)
+            .color(0.55f, 0.62f, 0.75f)
+            .intensity(25_000f)
+            .direction(-0.4f, -0.3f, 0.6f)
+            .castShadows(false)
+            .build(engine, fill)
+        scene.addEntity(fill)
+
+        val ibl = IndirectLight.Builder()
+            .intensity(30_000f)
+            .build(engine)
+        scene.indirectLight = ibl
+    }
+
+    private fun rebuildMap(world: RaidWorld) {
+        if (floorEntity != 0) {
+            scene.removeEntity(floorEntity)
+        }
+        wallEntities.values.forEach { scene.removeEntity(it) }
+        wallEntities.clear()
+        mapLength = world.map.length
+        mapWidth = world.map.width
+        val floorRepeat = RaidMath.hexFloorRepeat(mapLength, mapWidth)
+        val floorMat = litTexture.createInstance()
+        hexTexture?.let { floorMat.setParameter("albedo", it, sampler) }
+        floorMat.setParameter("roughness", 0.85f)
+        floorMat.setParameter("uvScale", floorRepeat.first.toFloat(), floorRepeat.second.toFloat())
+        floorEntity = addMesh(RaidMeshes.plane(mapLength.toFloat(), mapWidth.toFloat()), floorMat)
+        setTransform(floorEntity, translation((mapLength / 2).toFloat(), 0f, (mapWidth / 2).toFloat()))
+
+        val wallHeight = world.map.heightCap.toFloat()
+        addWall(RaidPerimeterWall.SOUTH, mapLength.toFloat() + 2f, wallHeight, 1f, mapLength, (mapLength / 2).toFloat(), -0.5f)
+        addWall(RaidPerimeterWall.NORTH, mapLength.toFloat() + 2f, wallHeight, 1f, mapLength, (mapLength / 2).toFloat(), mapWidth.toFloat() + 0.5f)
+        addWall(RaidPerimeterWall.WEST, 1f, wallHeight, mapWidth.toFloat() + 2f, mapWidth, -0.5f, (mapWidth / 2).toFloat())
+        addWall(RaidPerimeterWall.EAST, 1f, wallHeight, mapWidth.toFloat() + 2f, mapWidth, mapLength.toFloat() + 0.5f, (mapWidth / 2).toFloat())
+    }
+
+    private fun addWall(
+        wall: RaidPerimeterWall,
+        width: Float,
+        height: Float,
+        depth: Float,
+        wallLength: Double,
+        x: Float,
+        z: Float,
+    ) {
+        val repeat = RaidMath.brickWallRepeat(wallLength, height.toDouble())
+        val opaque = litTexture.createInstance()
+        brickTexture?.let { opaque.setParameter("albedo", it, sampler) }
+        opaque.setParameter("roughness", 0.9f)
+        opaque.setParameter("uvScale", repeat.first.toFloat(), repeat.second.toFloat())
+        val fade = litTextureFade.createInstance()
+        brickTexture?.let { fade.setParameter("albedo", it, sampler) }
+        fade.setParameter("roughness", 0.9f)
+        fade.setParameter("uvScale", repeat.first.toFloat(), repeat.second.toFloat())
+        fade.setParameter("opacity", 1f)
+        wallOpaqueInstances[wall] = opaque
+        wallFadeInstances[wall] = fade
+        val entity = addMesh(RaidMeshes.box(width, height, depth), opaque)
+        setTransform(entity, translation(x, height / 2f, z))
+        wallEntities[wall] = entity
+    }
+
+    private fun createEntity(entity: RaidEntity): EntityVisual {
+        val mesh = meshFor(entity)
+        val bodyInstance = litColor.createInstance()
+        val frontInstance = litColor.createInstance()
+        val renderable = addMesh(mesh, bodyInstance, if (mesh.frontIndexCount > 0) frontInstance else null)
+        val labelInstance = unlitBillboard.createInstance()
+        val label = addMesh(RaidMeshes.billboard(4.4f, 4.4f), labelInstance)
+        return EntityVisual(entity.id, renderable, label, bodyInstance, frontInstance, labelInstance, meshKey(entity), "")
+    }
+
+    private fun updateEntity(
+        visual: EntityVisual,
+        entity: RaidEntity,
+        world: RaidWorld,
+        state: RaidUiState,
+        now: Double,
+    ) {
+        val key = meshKey(entity)
+        if (visual.meshKey != key) {
+            scene.removeEntity(visual.body)
+            val mesh = meshFor(entity)
+            visual.body = addMesh(mesh, visual.bodyInstance, if (mesh.frontIndexCount > 0) visual.frontInstance else null)
+            visual.meshKey = key
+        }
+        val color = bodyColor(entity)
+        visual.bodyInstance.setParameter("baseColor", color[0], color[1], color[2])
+        visual.bodyInstance.setParameter("roughness", 0.55f)
+        visual.bodyInstance.setParameter("metallic", 0.05f)
+        visual.frontInstance.setParameter("baseColor", 1f, 0.92f, 0.15f)
+        visual.frontInstance.setParameter("roughness", 0.4f)
+        visual.frontInstance.setParameter("metallic", 0.0f)
+
+        val yaw = entity.facing.toFloat()
+        val root = translation(entity.x.toFloat(), entity.y.toFloat(), entity.z.toFloat()) * rotationY(yaw)
+        val fallen = entity.isFallen && (entity.kind == RaidEntityKind.player || entity.kind == RaidEntityKind.mob || entity.kind == RaidEntityKind.corpse)
+        val bodyPose = if (fallen) {
+            translation(0f, entity.radius.toFloat(), 0f) * rotationZ((Math.PI / 2).toFloat())
+        } else {
+            translation(0f, (entity.height / 2).toFloat(), 0f)
+        }
+        setTransform(visual.body, root * bodyPose)
+
+        val hideSelf = entity.kind == RaidEntityKind.player &&
+            entity.id == world.selfId &&
+            state.cameraMode == RaidCameraMode.firstPerson
+        setVisible(visual.body, !hideSelf)
+
+        val flashing = world.isAttackFlashing(entity.id, now)
+        val labelKey = if (flashing) "flash:${entity.label}" else entity.label
+        if (visual.labelKey != labelKey) {
+            val cached = labelCache.getOrPut(labelKey) {
+                val bitmap = RaidTextures.nameplate(entity.label, flashing)
+                uploadBitmap(bitmap, mipmaps = false) to (bitmap.width.toFloat() / max(bitmap.height, 1))
+            }
+            visual.labelInstance.setParameter("albedo", cached.first, clampSampler)
+            val aspect = cached.second
+            visual.labelAspect = aspect
+            visual.labelKey = labelKey
+        }
+        val labelY = if (fallen) {
+            (entity.radius * 2).toFloat() + 0.5f + 2.2f
+        } else {
+            entity.height.toFloat() + 0.5f + 2.2f
+        }
+        val labelWorld = translation(entity.x.toFloat(), entity.y.toFloat() + labelY, entity.z.toFloat())
+        setTransform(visual.label, labelWorld * billboardMatrix() * scaleMatrix(4.4f * visual.labelAspect, 4.4f, 1f))
+        setVisible(visual.label, !hideSelf)
+    }
+
+    private fun meshFor(entity: RaidEntity): RaidMesh = when {
+        entity.kind == RaidEntityKind.player || entity.isPlayerCorpse ->
+            RaidMeshes.quarteredCylinder(entity.radius.toFloat(), entity.height.toFloat())
+        entity.kind == RaidEntityKind.mob || entity.kind == RaidEntityKind.corpse ->
+            RaidMeshes.quarteredCone(entity.radius.toFloat(), entity.height.toFloat())
+        else -> RaidMeshes.box((entity.radius * 2).toFloat(), entity.height.toFloat(), (entity.radius * 2).toFloat())
+    }
+
+    private fun meshKey(entity: RaidEntity): String {
+        val shape = when {
+            entity.kind == RaidEntityKind.player || entity.isPlayerCorpse -> "cylinder"
+            entity.kind == RaidEntityKind.mob || entity.kind == RaidEntityKind.corpse -> "cone"
+            else -> "box"
+        }
+        return "$shape:${entity.radius}:${entity.height}"
+    }
+
+    private fun bodyColor(entity: RaidEntity): FloatArray {
+        if (entity.isPetrified || entity.animState.name == "stone") return floatArrayOf(0.55f, 0.55f, 0.55f)
+        if (entity.isDead) return floatArrayOf(0.25f, 0.25f, 0.25f)
+        return when (entity.kind) {
+            RaidEntityKind.player -> floatArrayOf(0.35f, 0.65f, 0.95f)
+            RaidEntityKind.mob -> if (entity.isBoss) floatArrayOf(0.55f, 0.20f, 0.55f) else floatArrayOf(0.75f, 0.45f, 0.20f)
+            RaidEntityKind.item -> when (entity.label) {
+                "coin" -> floatArrayOf(0.90f, 0.75f, 0.20f)
+                "fountain" -> floatArrayOf(0.30f, 0.55f, 0.85f)
+                else -> floatArrayOf(0.60f, 0.60f, 0.60f)
+            }
+            RaidEntityKind.obstacle -> floatArrayOf(0.45f, 0.45f, 0.45f)
+            RaidEntityKind.corpse -> floatArrayOf(0.35f, 0.22f, 0.18f)
+        }
+    }
+
+    private fun updateCamera(state: RaidUiState) {
+        val player = state.world.selfPlayer ?: return
+        applyProjection(state)
+        val first = state.cameraMode == RaidCameraMode.firstPerson
+        val transform: FloatArray
+        val camX: Double
+        val camZ: Double
+        if (first) {
+            val look = RaidMath.firstPersonLookTarget(
+                player.x, player.z, player.facing, state.let {
+                    if (it.cameraMode == RaidCameraMode.firstPerson) it.firstPersonCamera.yaw else it.thirdPersonCamera.yaw
+                },
+                if (first) state.firstPersonCamera.pitch else state.thirdPersonCamera.pitch,
+            )
+            camX = player.x
+            camZ = player.z
+            transform = RaidMath.makeLevelCameraTransform(
+                player.x.toFloat(), RaidMath.firstPersonEyeHeight.toFloat(), player.z.toFloat(),
+                look.first.toFloat(), look.second.toFloat(), look.third.toFloat(),
+            )
+        } else {
+            val pose = RaidMath.thirdPersonCameraPose(
+                player.x, player.z, player.facing,
+                state.thirdPersonCamera.yaw, state.thirdPersonCamera.pitch, state.thirdPersonCamera.zoom,
+            )
+            camX = pose.x
+            camZ = pose.z
+            transform = RaidMath.makeLevelCameraTransform(
+                pose.x.toFloat(), pose.y.toFloat(), pose.z.toFloat(),
+                player.x.toFloat(), RaidMath.thirdPersonTargetY.toFloat(), player.z.toFloat(),
+            )
+        }
+        camera.setModelMatrix(transform)
+        updateWallOcclusion(camX, camZ, player.x, player.z, first, state.world)
+        lastCameraTransform = transform
+    }
+
+    private var lastCameraTransform: FloatArray = FloatArray(16) { if (it % 5 == 0) 1f else 0f }
+
+    private fun applyProjection(state: RaidUiState? = latest) {
+        val aspect = viewportWidth.toDouble() / viewportHeight.toDouble()
+        val fov = if (state?.cameraMode == RaidCameraMode.firstPerson) {
+            RaidMath.firstPersonHorizontalFOV(state.firstPersonCamera.zoom)
+        } else {
+            RaidMath.defaultThirdPersonHorizontalFOV
+        }
+        camera.setProjection(fov, aspect, 0.1, 2000.0, Camera.Fov.HORIZONTAL)
+    }
+
+    private fun updateWallOcclusion(
+        cameraX: Double,
+        cameraZ: Double,
+        playerX: Double,
+        playerZ: Double,
+        firstPerson: Boolean,
+        world: RaidWorld,
+    ) {
+        for (wall in RaidPerimeterWall.entries) {
+            val entity = wallEntities[wall] ?: continue
+            val fade = !firstPerson && RaidMath.perimeterWallOccludesPlayer(
+                wall, cameraX, cameraZ, playerX, playerZ, world.map.length, world.map.width,
+            )
+            val instance = if (fade) wallFadeInstances[wall] else wallOpaqueInstances[wall]
+            if (instance != null) {
+                if (fade) instance.setParameter("opacity", RaidMath.occludingWallOpacity.toFloat())
+                engine.renderableManager.setMaterialInstanceAt(
+                    engine.renderableManager.getInstance(entity), 0, instance,
+                )
+            }
+        }
+    }
+
+    private fun addMesh(mesh: RaidMesh, primary: MaterialInstance, secondary: MaterialInstance? = null): Int {
+        val vertexCount = mesh.vertexCount
+        val positions = floatBuffer(mesh.positions)
+        val uvs = floatBuffer(mesh.uvs)
+        val tangents = tangentQuats(mesh.normals)
+        val vb = VertexBuffer.Builder()
+            .bufferCount(3)
+            .vertexCount(vertexCount)
+            .attribute(VertexBuffer.VertexAttribute.POSITION, 0, VertexBuffer.AttributeType.FLOAT3, 0, 12)
+            .attribute(VertexBuffer.VertexAttribute.TANGENTS, 1, VertexBuffer.AttributeType.FLOAT4, 0, 16)
+            .attribute(VertexBuffer.VertexAttribute.UV0, 2, VertexBuffer.AttributeType.FLOAT2, 0, 8)
+            .build(engine)
+        vb.setBufferAt(engine, 0, positions)
+        vb.setBufferAt(engine, 1, tangents)
+        vb.setBufferAt(engine, 2, uvs)
+
+        val useShort = mesh.indices.all { it <= 65535 }
+        val ib = IndexBuffer.Builder()
+            .indexCount(mesh.indices.size)
+            .bufferType(if (useShort) IndexBuffer.Builder.IndexType.USHORT else IndexBuffer.Builder.IndexType.UINT)
+            .build(engine)
+        ib.setBuffer(engine, indexBuffer(mesh.indices, useShort))
+
+        val entity = EntityManager.get().create()
+        val primitiveCount = if (secondary != null && mesh.frontIndexCount > 0) 2 else 1
+        val builder = RenderableManager.Builder(primitiveCount)
+            .boundingBox(Box(0f, 0f, 0f, 8f, 8f, 8f))
+            .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, mesh.bodyIndexCount.coerceAtLeast(mesh.indices.size))
+            .material(0, primary)
+            .castShadows(false)
+            .receiveShadows(false)
+            .culling(false)
+        if (primitiveCount == 2 && secondary != null) {
+            builder.geometry(1, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, mesh.bodyIndexCount, mesh.frontIndexCount)
+            builder.material(1, secondary)
+        }
+        builder.build(engine, entity)
+        scene.addEntity(entity)
+        gpuMeshes += GpuMesh(entity, vb, ib, listOfNotNull(primary, secondary))
+        return entity
+    }
+
+    private fun tangentQuats(normals: FloatArray): ByteBuffer {
+        val count = normals.size / 3
+        val out = ByteBuffer.allocateDirect(count * 16).order(ByteOrder.nativeOrder())
+        val floats = out.asFloatBuffer()
+        for (i in 0 until count) {
+            val nx = normals[i * 3]
+            val ny = normals[i * 3 + 1]
+            val nz = normals[i * 3 + 2]
+            val q = quatFromNormal(nx, ny, nz)
+            floats.put(q)
+        }
+        out.rewind()
+        retainedBuffers += out
+        return out
+    }
+
+    private fun quatFromNormal(nx: Float, ny: Float, nz: Float): FloatArray {
+        var tx: Float
+        var ty: Float
+        var tz: Float
+        if (kotlin.math.abs(ny) < 0.999f) {
+            tx = nz; ty = 0f; tz = -nx
+        } else {
+            tx = 1f; ty = 0f; tz = 0f
+        }
+        val tLen = sqrt(tx * tx + ty * ty + tz * tz).coerceAtLeast(1e-6f)
+        tx /= tLen; ty /= tLen; tz /= tLen
+        val bx = ny * tz - nz * ty
+        val by = nz * tx - nx * tz
+        val bz = nx * ty - ny * tx
+        // rotation matrix columns: tangent, bitangent, normal
+        return quatFromBasis(tx, ty, tz, bx, by, bz, nx, ny, nz)
+    }
+
+    private fun quatFromBasis(
+        tx: Float, ty: Float, tz: Float,
+        bx: Float, by: Float, bz: Float,
+        nx: Float, ny: Float, nz: Float,
+    ): FloatArray {
+        val trace = tx + by + nz
+        val q = FloatArray(4)
+        if (trace > 0f) {
+            val s = sqrt(trace + 1f) * 2f
+            q[3] = 0.25f * s
+            q[0] = (bz - ny) / s
+            q[1] = (nx - tz) / s
+            q[2] = (ty - bx) / s
+        } else if (tx > by && tx > nz) {
+            val s = sqrt(1f + tx - by - nz) * 2f
+            q[3] = (bz - ny) / s
+            q[0] = 0.25f * s
+            q[1] = (bx + ty) / s
+            q[2] = (nx + tz) / s
+        } else if (by > nz) {
+            val s = sqrt(1f + by - tx - nz) * 2f
+            q[3] = (nx - tz) / s
+            q[0] = (bx + ty) / s
+            q[1] = 0.25f * s
+            q[2] = (ny + bz) / s
+        } else {
+            val s = sqrt(1f + nz - tx - by) * 2f
+            q[3] = (ty - bx) / s
+            q[0] = (nx + tz) / s
+            q[1] = (ny + bz) / s
+            q[2] = 0.25f * s
+        }
+        return q
+    }
+
+    private fun uploadBitmap(bitmap: Bitmap, mipmaps: Boolean): Texture {
+        val texture = Texture.Builder()
+            .width(bitmap.width)
+            .height(bitmap.height)
+            .levels(if (mipmaps) 0xff else 1)
+            .sampler(Texture.Sampler.SAMPLER_2D)
+            .format(Texture.InternalFormat.SRGB8_A8)
+            .build(engine)
+        val buffer = ByteBuffer.allocateDirect(bitmap.byteCount).order(ByteOrder.nativeOrder())
+        bitmap.copyPixelsToBuffer(buffer)
+        buffer.rewind()
+        retainedBuffers += buffer
+        texture.setImage(
+            engine, 0,
+            Texture.PixelBufferDescriptor(buffer, Texture.Format.RGBA, Texture.Type.UBYTE),
+        )
+        if (mipmaps) texture.generateMipmaps(engine)
+        return texture
+    }
+
+    private fun setTransform(entity: Int, matrix: FloatArray) {
+        val tm = engine.transformManager
+        tm.setTransform(tm.getInstance(entity), matrix)
+    }
+
+    private fun setVisible(entity: Int, visible: Boolean) {
+        if (visible) scene.addEntity(entity) else scene.removeEntity(entity)
+    }
+
+    private fun destroyVisual(visual: EntityVisual) {
+        scene.removeEntity(visual.body)
+        scene.removeEntity(visual.label)
+    }
+
+    private fun billboardMatrix(): FloatArray {
+        val cam = lastCameraTransform
+        // camera columns: right, up, -forward
+        return floatArrayOf(
+            cam[0], cam[1], cam[2], 0f,
+            cam[4], cam[5], cam[6], 0f,
+            -cam[8], -cam[9], -cam[10], 0f,
+            0f, 0f, 0f, 1f,
+        )
+    }
+
+    private data class Ray(val ox: Float, val oy: Float, val oz: Float, val dx: Float, val dy: Float, val dz: Float)
+
+    private fun screenRay(x: Float, y: Float, state: RaidUiState): Ray? {
+        val player = state.world.selfPlayer ?: return null
+        val ndcX = (2f * x / viewportWidth) - 1f
+        val ndcY = 1f - (2f * y / viewportHeight)
+        val cam = lastCameraTransform
+        val originX: Float
+        val originY: Float
+        val originZ: Float
+        if (state.cameraMode == RaidCameraMode.firstPerson) {
+            originX = player.x.toFloat(); originY = RaidMath.firstPersonEyeHeight.toFloat(); originZ = player.z.toFloat()
+        } else {
+            val pose = RaidMath.thirdPersonCameraPose(
+                player.x, player.z, player.facing,
+                state.thirdPersonCamera.yaw, state.thirdPersonCamera.pitch, state.thirdPersonCamera.zoom,
+            )
+            originX = pose.x.toFloat(); originY = pose.y.toFloat(); originZ = pose.z.toFloat()
+        }
+        val fov = if (state.cameraMode == RaidCameraMode.firstPerson) {
+            RaidMath.firstPersonHorizontalFOV(state.firstPersonCamera.zoom)
+        } else RaidMath.defaultThirdPersonHorizontalFOV
+        val aspect = viewportWidth.toFloat() / viewportHeight.toFloat()
+        val tanHalf = kotlin.math.tan(Math.toRadians(fov / 2.0)).toFloat()
+        val cx = ndcX * tanHalf
+        val cy = ndcY * tanHalf / aspect
+        val rightX = cam[0]; val rightY = cam[1]; val rightZ = cam[2]
+        val upX = cam[4]; val upY = cam[5]; val upZ = cam[6]
+        val fwdX = -cam[8]; val fwdY = -cam[9]; val fwdZ = -cam[10]
+        var dx = fwdX + rightX * cx + upX * cy
+        var dy = fwdY + rightY * cx + upY * cy
+        var dz = fwdZ + rightZ * cx + upZ * cy
+        val len = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-6f)
+        dx /= len; dy /= len; dz /= len
+        return Ray(originX, originY, originZ, dx, dy, dz)
+    }
+
+    private fun hitEntity(ray: Ray, entity: RaidEntity): Float? {
+        val cy = if (entity.isFallen) entity.radius.toFloat() else (entity.height / 2).toFloat()
+        val radius = max(entity.radius, entity.height / 2).toFloat() + 0.4f
+        return raySphere(ray, entity.x.toFloat(), cy, entity.z.toFloat(), radius)
+    }
+
+    private fun raySphere(ray: Ray, cx: Float, cy: Float, cz: Float, radius: Float): Float? {
+        val ox = ray.ox - cx
+        val oy = ray.oy - cy
+        val oz = ray.oz - cz
+        val b = ox * ray.dx + oy * ray.dy + oz * ray.dz
+        val c = ox * ox + oy * oy + oz * oz - radius * radius
+        val disc = b * b - c
+        if (disc < 0f) return null
+        val t = -b - sqrt(disc)
+        return if (t >= 0f) t else null
+    }
+
+    private fun floatBuffer(values: FloatArray): ByteBuffer {
+        val buffer = ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder())
+        buffer.asFloatBuffer().put(values)
+        buffer.rewind()
+        retainedBuffers += buffer
+        return buffer
+    }
+
+    private fun indexBuffer(values: IntArray, shorts: Boolean): ByteBuffer {
+        val buffer = if (shorts) {
+            ByteBuffer.allocateDirect(values.size * 2).order(ByteOrder.nativeOrder()).also { buf ->
+                val s = buf.asShortBuffer()
+                values.forEach { s.put(it.toShort()) }
+            }
+        } else {
+            ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder()).also { buf ->
+                buf.asIntBuffer().put(values)
+            }
+        }
+        buffer.rewind()
+        retainedBuffers += buffer
+        return buffer
+    }
+
+    private data class GpuMesh(
+        val entity: Int,
+        val vb: VertexBuffer,
+        val ib: IndexBuffer,
+        val instances: List<MaterialInstance>,
+    )
+
+    private class EntityVisual(
+        val id: String,
+        var body: Int,
+        val label: Int,
+        val bodyInstance: MaterialInstance,
+        val frontInstance: MaterialInstance,
+        val labelInstance: MaterialInstance,
+        var meshKey: String,
+        var labelKey: String,
+        var labelAspect: Float = 1f,
+    )
+}
+
+private fun translation(x: Float, y: Float, z: Float) = floatArrayOf(
+    1f, 0f, 0f, 0f,
+    0f, 1f, 0f, 0f,
+    0f, 0f, 1f, 0f,
+    x, y, z, 1f,
+)
+
+private fun scaleMatrix(x: Float, y: Float, z: Float) = floatArrayOf(
+    x, 0f, 0f, 0f,
+    0f, y, 0f, 0f,
+    0f, 0f, z, 0f,
+    0f, 0f, 0f, 1f,
+)
+
+private fun rotationY(radians: Float): FloatArray {
+    val c = cos(radians)
+    val s = sin(radians)
+    return floatArrayOf(
+        c, 0f, -s, 0f,
+        0f, 1f, 0f, 0f,
+        s, 0f, c, 0f,
+        0f, 0f, 0f, 1f,
+    )
+}
+
+private fun rotationZ(radians: Float): FloatArray {
+    val c = cos(radians)
+    val s = sin(radians)
+    return floatArrayOf(
+        c, s, 0f, 0f,
+        -s, c, 0f, 0f,
+        0f, 0f, 1f, 0f,
+        0f, 0f, 0f, 1f,
+    )
+}
+
+private operator fun FloatArray.times(other: FloatArray): FloatArray {
+    val out = FloatArray(16)
+    for (col in 0 until 4) {
+        for (row in 0 until 4) {
+            out[col * 4 + row] =
+                this[row] * other[col * 4] +
+                this[4 + row] * other[col * 4 + 1] +
+                this[8 + row] * other[col * 4 + 2] +
+                this[12 + row] * other[col * 4 + 3]
+        }
+    }
+    return out
+}

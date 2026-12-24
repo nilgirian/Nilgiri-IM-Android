@@ -109,6 +109,13 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 
+    // Phase 1 3D raid viewport. Materials in assets/materials were compiled
+    // with matc from Filament 1.71.6 so the runtime package matches.
+    implementation(libs.filament.android)
+    implementation(libs.filament.utils.android)
+
+    testImplementation(libs.junit)
+
     // FCM push. Safe without google-services.json: every call is guarded.
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)

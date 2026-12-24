@@ -1,0 +1,138 @@
+package net.nilgiri.imclient.raid
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class RaidMathTest {
+    @Test
+    fun defaultThirdPersonHeightIsAbout100Feet() {
+        assertEquals(PI / 4, RaidMath.defaultOrbitPitch, 1e-9)
+        assertEquals(97.0 / sin(PI / 4), RaidMath.defaultThirdPersonRadius, 1e-9)
+        val pose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.defaultOrbitPitch, 1.0)
+        assertEquals(100.0, pose.y, 1e-9)
+        assertEquals(97.0, hypot(pose.x, pose.z), 1e-9)
+        assertEquals(20.0, RaidMath.thirdPersonRadius(RaidMath.maxCameraZoom), 1e-9)
+        assertEquals(450.0, RaidMath.thirdPersonRadius(RaidMath.minCameraZoom), 1e-9)
+    }
+
+    @Test
+    fun levelHorizonTransformHasZeroRoll() {
+        val pose = RaidMath.thirdPersonCameraPose(2.0, 250.0, 0.0, 0.0, RaidMath.defaultOrbitPitch, 1.0)
+        val transform = RaidMath.makeLevelCameraTransform(
+            pose.x.toFloat(), pose.y.toFloat(), pose.z.toFloat(),
+            2f, RaidMath.thirdPersonTargetY.toFloat(), 250f,
+        )
+        assertLevel(transform)
+        val first = RaidMath.makeLevelCameraTransform(2f, 5.2f, 250f, 22f, 5.2f, 250f)
+        assertLevel(first)
+    }
+
+    @Test
+    fun independentFirstAndThirdPersonDefaults() {
+        assertEquals(0.0, RaidMath.defaultFirstPersonYaw, 1e-9)
+        assertEquals(0.0, RaidMath.defaultFirstPersonPitch, 1e-9)
+        val look = RaidMath.firstPersonLookTarget(2.0, 250.0, 0.0, 0.0, 0.0)
+        assertEquals(RaidMath.firstPersonEyeHeight, look.second, 1e-9)
+        assertEquals(22.0, look.first, 1e-9)
+        assertEquals(75.0, RaidMath.firstPersonHorizontalFOV(1.0), 1e-9)
+        assertEquals(90.0, RaidMath.firstPersonHorizontalFOV(0.5), 1e-9)
+        assertEquals(45.0, RaidMath.firstPersonHorizontalFOV(3.0), 1e-9)
+    }
+
+    @Test
+    fun compassNeedleCardinalHeadings() {
+        val north = RaidMath.roomNorthHeading(0.0, 250.0, 1000.0, 250.0)
+        assertEquals(0.0, north, 1e-9)
+        assertEquals(0.0, RaidMath.compassNeedleAngle(north, north), 1e-9)
+        assertEquals(-PI / 2, RaidMath.compassNeedleAngle(north, north + PI / 2), 1e-9)
+        assertEquals(PI / 2, RaidMath.compassNeedleAngle(north, north - PI / 2), 1e-9)
+        assertEquals(PI, abs(RaidMath.compassNeedleAngle(north, north + PI)), 1e-9)
+    }
+
+    @Test
+    fun westWallOcclusionAtStart() {
+        val behind = RaidMath.thirdPersonCameraPose(2.0, 250.0, 0.0, 0.0, RaidMath.defaultOrbitPitch, 1.0)
+        assertTrue(behind.x < 0)
+        assertTrue(RaidMath.perimeterWallOccludesPlayer(RaidPerimeterWall.WEST, behind.x, behind.z, 0.0, 250.0))
+        assertTrue(RaidMath.perimeterWallOccludesPlayer(RaidPerimeterWall.WEST, -4.0, 250.0, 2.0, 250.0))
+        assertFalse(RaidMath.perimeterWallOccludesPlayer(RaidPerimeterWall.WEST, 8.0, 250.0, 2.0, 250.0))
+        assertFalse(RaidMath.perimeterWallOccludesPlayer(RaidPerimeterWall.EAST, behind.x, behind.z, 0.0, 250.0))
+    }
+
+    @Test
+    fun hexAndBrickRepeatsKeepWorldTileSizes() {
+        assertEquals(6.0, RaidMath.hexFloorWidth, 1e-9)
+        assertEquals(6.0 / sqrt(3.0), RaidMath.hexFloorCircumradius, 1e-9)
+        assertEquals(6.0, RaidMath.hexFloorTileWorldW, 1e-9)
+        assertEquals(sqrt(3.0) * 6.0, RaidMath.hexFloorTileWorldH, 1e-9)
+        assertEquals(4.0, RaidMath.brickWidth, 1e-9)
+        assertEquals(1.5, RaidMath.brickHeight, 1e-9)
+        assertEquals(4.0, RaidMath.brickTileWorldW, 1e-9)
+        assertEquals(3.0, RaidMath.brickTileWorldH, 1e-9)
+        val hex = RaidMath.hexFloorRepeat(1000.0, 500.0)
+        assertEquals(1000.0 / 6.0, hex.first, 1e-9)
+        assertEquals(500.0 / (sqrt(3.0) * 6.0), hex.second, 1e-9)
+        val brick = RaidMath.brickWallRepeat(1000.0, 50.0)
+        assertEquals(1000.0 / 4.0, brick.first, 1e-9)
+        assertEquals(50.0 / 3.0, brick.second, 1e-9)
+    }
+
+    @Test
+    fun strafeDoesNotTurn() {
+        val right = RaidMath.facingRelativeStrafe(1.0, 0.0)
+        assertEquals(0.0, right.first, 1e-9)
+        assertEquals(1.0, right.second, 1e-9)
+        val left = RaidMath.facingRelativeStrafe(-1.0, 0.0)
+        assertEquals(0.0, left.first, 1e-9)
+        assertEquals(-1.0, left.second, 1e-9)
+        val held = RaidMath.applyTankSteerAndStrafe(0.0, 0.0, 0.0, 1.0, 0.2)
+        assertEquals(0.0, held.first, 1e-9)
+        assertEquals(0.0, held.second, 1e-9)
+        assertEquals(1.0, held.third, 1e-9)
+    }
+
+    @Test
+    fun solidCollisionAndWalkableCorpsesConcept() {
+        val intoMob = RaidMath.resolveMovement(
+            10.0, 20.0, 4.0, 0.0, 2.0,
+            boxes = emptyList(),
+            circles = listOf(RaidMath.CircleCollider(16.0, 20.0, 3.0)),
+            length = 1000.0, width = 500.0,
+        )
+        assertTrue(RaidMath.distance(intoMob.first, intoMob.second, 16.0, 20.0) >= 5.0 - 1e-9)
+        val intoItem = RaidMath.resolveMovement(
+            10.0, 20.0, 4.0, 0.0, 2.0,
+            boxes = listOf(RaidMath.BoxCollider(14.0, 20.0, 1.0)),
+            circles = emptyList(),
+            length = 1000.0, width = 500.0,
+        )
+        assertFalse(RaidMath.circleOverlapsBox(intoItem.first, intoItem.second, 2.0, 14.0, 20.0, 1.0))
+    }
+
+    @Test
+    fun frontalLosAndSelfHealFacing() {
+        assertTrue(RaidMath.isFacing(0.0, 0.0, 0.0, 10.0, 0.0))
+        assertFalse(RaidMath.isFacing(0.0, 0.0, 0.0, -10.0, 0.0))
+        assertTrue(RaidMath.isFacing(4.0, 9.0, 1.3, 4.0, 9.0))
+        assertFalse(
+            RaidMath.hasLineOfSight(0.0, 0.0, 10.0, 0.0, listOf(RaidMath.BoxCollider(5.0, 0.0, 1.0))),
+        )
+    }
+
+    private fun assertLevel(transform: FloatArray) {
+        val rx = transform[0]; val ry = transform[1]; val rz = transform[2]
+        val ux = transform[4]; val uy = transform[5]; val uz = transform[6]
+        val fx = -transform[8]; val fy = -transform[9]; val fz = -transform[10]
+        assertEquals(0f, rx * ux + ry * uy + rz * uz, 1e-4f)
+        assertEquals(0f, rx * fx + ry * fy + rz * fz, 1e-4f)
+        assertTrue("camera up must keep a positive world-up component", uy > 0f)
+        assertEquals(0f, ry, 1e-4f)
+    }
+}

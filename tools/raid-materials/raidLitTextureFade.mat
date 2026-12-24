@@ -1,0 +1,38 @@
+material {
+    name : raidLitTextureFade,
+    shadingModel : lit,
+    blending : transparent,
+    parameters : [
+        {
+           type : sampler2d,
+           name : albedo
+        },
+        {
+           type : float,
+           name : roughness
+        },
+        {
+           type : float2,
+           name : uvScale
+        },
+        {
+           type : float,
+           name : opacity
+        }
+    ],
+    requires : [
+        uv0
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float2 uv = getUV0() * materialParams.uvScale;
+        float4 color = texture(materialParams_albedo, uv);
+        material.baseColor = color;
+        material.baseColor.a *= materialParams.opacity;
+        material.roughness = materialParams.roughness;
+        material.metallic = 0.0;
+    }
+}

@@ -1,0 +1,22 @@
+material {
+    name : raidUnlitBillboard,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    parameters : [
+        {
+           type : sampler2d,
+           name : albedo
+        }
+    ],
+    requires : [
+        uv0
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = texture(materialParams_albedo, getUV0());
+    }
+}

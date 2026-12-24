@@ -1,0 +1,31 @@
+material {
+    name : raidLitTexture,
+    shadingModel : lit,
+    parameters : [
+        {
+           type : sampler2d,
+           name : albedo
+        },
+        {
+           type : float,
+           name : roughness
+        },
+        {
+           type : float2,
+           name : uvScale
+        }
+    ],
+    requires : [
+        uv0
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float2 uv = getUV0() * materialParams.uvScale;
+        material.baseColor = texture(materialParams_albedo, uv);
+        material.roughness = materialParams.roughness;
+        material.metallic = 0.0;
+    }
+}

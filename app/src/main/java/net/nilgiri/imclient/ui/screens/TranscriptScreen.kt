@@ -422,6 +422,7 @@ private fun TranscriptTopBar(
     onToggleCompass: () -> Unit,
     largeStatusLine: Boolean,
 ) {
+    val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     Surface(color = ChromeBar) {
         // Name, vitals and status are centred on the bar itself. Both sides
@@ -479,6 +480,16 @@ private fun TranscriptTopBar(
                             },
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text("3D Raid Sandbox") },
+                        onClick = {
+                            menuOpen = false
+                            val player = state.character?.trim().orEmpty().ifEmpty { "player" }
+                            context.startActivity(
+                                net.nilgiri.imclient.raid.RaidActivity.intent(context, player),
+                            )
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("Park and sign out") },
                         onClick = {

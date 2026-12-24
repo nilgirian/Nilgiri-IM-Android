@@ -1,0 +1,589 @@
+package net.nilgiri.imclient.raid
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.hypot
+
+enum class RaidPlayMode { sandbox, live }
+
+enum class RaidCameraMode { thirdPerson, firstPerson }
+
+data class RaidCameraState(
+    val yaw: Double,
+    val pitch: Double,
+    val zoom: Double,
+) {
+    companion object {
+        val thirdPersonDefault = RaidCameraState(
+            yaw = RaidMath.defaultOrbitYaw,
+            pitch = RaidMath.defaultThirdPersonElevation,
+            zoom = RaidMath.defaultZoom,
+        )
+        val firstPersonDefault = RaidCameraState(
+            yaw = RaidMath.defaultFirstPersonYaw,
+            pitch = RaidMath.defaultFirstPersonPitch,
+            zoom = RaidMath.defaultZoom,
+        )
+    }
+}
+
+data class RaidUiState(
+    val world: RaidWorld,
+    val logLines: List<String> = emptyList(),
+    val mode: RaidPlayMode = RaidPlayMode.sandbox,
+    val cameraMode: RaidCameraMode = RaidCameraMode.thirdPerson,
+    val thirdPersonCamera: RaidCameraState = RaidCameraState.thirdPersonDefault,
+    val firstPersonCamera: RaidCameraState = RaidCameraState.firstPersonDefault,
+    val cameraOrbitActive: Boolean = false,
+    val status: String = "Sandbox",
+    val liveHost: String = "ws://127.0.0.1:4101",
+    val liveRaidId: String = "",
+    val liveToken: String = "",
+    val livePlayerId: String = "",
+    val showKeyboard: Boolean = false,
+    val commandText: String = "",
+    val ended: Boolean = false,
+)
+
+/** Shared raid session for the landscape viewport. Sandbox runs locally; live mode speaks PROTOCOL.md. */
+class RaidSession(val playerName: String) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _state = MutableStateFlow(
+        RaidUiState(world = RaidWorld.room1202Sandbox(playerName)),
+    )
+    val state: StateFlow<RaidUiState> = _state
+
+    private var sandbox: RaidSandboxEngine? = null
+    private var socket: RaidWebSocketClient? = null
+    private var loopJob: Job? = null
+    private var lastTickNanos = 0L
+    private var moveX = 0.0
+    private var moveZ = 0.0
+    private var padX = 0.0
+    private var padY = 0.0
+    private var strafe = 0.0
+    private var steerFacing = 0.0
+    private var lastSentMove = 0.0 to 0.0
+    private var lastSentFacing: Double? = null
+    var onDismiss: (() -> Unit)? = null
+
+    init {
+        startSandbox()
+    }
+
+    fun startSandbox() {
+        stopLive()
+        val engine = RaidSandboxEngine(playerName)
+        engine.onLeave = {
+            _state.update { it.copy(ended = true) }
+            appendLog("You leave the raid.")
+            onDismiss?.invoke()
+        }
+        sandbox = engine
+        resetCameraLock()
+        padX = 0.0
+        padY = 0.0
+        strafe = 0.0
+        steerFacing = engine.world.selfPlayer?.facing ?: 0.0
+        setMove(0.0, 0.0)
+        _state.update {
+            it.copy(
+                world = engine.world,
+                logLines = engine.log.takeLast(3),
+                mode = RaidPlayMode.sandbox,
+                ended = false,
+                status = "Sandbox · Room 1202",
+            )
+        }
+        startLoop()
+    }
+
+    fun connectLive() {
+        val snapshot = _state.value
+        val url = RaidWire.websocketURL(snapshot.liveHost)
+        if (url == null) {
+            appendLog("Enter a raid host.")
+            return
+        }
+        val token = snapshot.liveToken.trim()
+        if (token.isEmpty()) {
+            appendLog("Enter a join token.")
+            return
+        }
+        sandbox = null
+        _state.update { it.copy(mode = RaidPlayMode.live, ended = false, status = "Connecting…") }
+        val client = RaidWebSocketClient()
+        client.onStatus = { line ->
+            _state.update { it.copy(status = line) }
+            appendLog(line)
+        }
+        client.onClosed = { reason ->
+            _state.update { it.copy(status = "Disconnected") }
+            appendLog(reason)
+        }
+        client.onInbound = { inbound ->
+            scope.launch { handle(inbound) }
+        }
+        socket = client
+        resetCameraLock()
+        padX = 0.0
+        padY = 0.0
+        strafe = 0.0
+        steerFacing = _state.value.world.selfPlayer?.facing ?: 0.0
+        lastSentFacing = null
+        setMove(0.0, 0.0)
+        client.connect(
+            url = url,
+            token = token,
+            raidId = snapshot.liveRaidId.trim().ifEmpty { null },
+            playerId = snapshot.livePlayerId.trim().ifEmpty { null },
+        )
+        startLoop()
+    }
+
+    fun stopLive() {
+        socket?.disconnect(null)
+        socket = null
+    }
+
+    fun shutdown() {
+        loopJob?.cancel()
+        loopJob = null
+        stopLive()
+        sandbox = null
+    }
+
+    fun setPadMove(padX: Double, padY: Double) {
+        this.padX = padX
+        this.padY = padY
+        if (_state.value.cameraOrbitActive || controlsIdle) {
+            applyControls(0.0)
+        }
+    }
+
+    fun setStrafe(strafe: Double) {
+        this.strafe = RaidMath.clamp(strafe, -1.0, 1.0)
+        applyControls(0.0)
+    }
+
+    private val controlsIdle: Boolean
+        get() = abs(padX) < 1e-9 && abs(padY) < 1e-9 && abs(strafe) < 1e-9
+
+    fun toggleCameraOrbit() {
+        val next = !_state.value.cameraOrbitActive
+        _state.update { it.copy(cameraOrbitActive = next) }
+        if (next) {
+            setMove(0.0, 0.0)
+            sandbox?.setFacing(steerFacing)
+        } else {
+            applyControls(0.0)
+        }
+    }
+
+    val orbitYaw: Double get() = activeCamera.yaw
+    val orbitPitch: Double get() = activeCamera.pitch
+    val zoom: Double get() = activeCamera.zoom
+
+    fun resetCamera() {
+        _state.update {
+            if (it.cameraMode == RaidCameraMode.firstPerson) {
+                it.copy(firstPersonCamera = RaidCameraState.firstPersonDefault, cameraOrbitActive = false)
+            } else {
+                it.copy(thirdPersonCamera = RaidCameraState.thirdPersonDefault, cameraOrbitActive = false)
+            }
+        }
+    }
+
+    fun setZoom(next: Double) {
+        updateActiveCamera { it.copy(zoom = RaidMath.clampZoom(next)) }
+    }
+
+    fun adjustOrbitYaw(by: Double) {
+        updateActiveCamera { it.copy(yaw = RaidMath.wrapAngle(it.yaw + by)) }
+    }
+
+    fun adjustOrbitPitch(by: Double) {
+        val first = _state.value.cameraMode == RaidCameraMode.firstPerson
+        updateActiveCamera { it.copy(pitch = RaidMath.clampOrbitPitch(it.pitch + by, first)) }
+    }
+
+    fun setMove(dx: Double, dz: Double) {
+        val normalized = RaidMath.normalizeMove(dx, dz)
+        moveX = normalized.first
+        moveZ = normalized.second
+        sandbox?.setMove(moveX, moveZ)
+        sandbox?.setFacing(steerFacing)
+        if (_state.value.mode == RaidPlayMode.live) sendLiveMoveIfNeeded()
+    }
+
+    private fun resetCameraLock() {
+        _state.update {
+            it.copy(
+                thirdPersonCamera = RaidCameraState.thirdPersonDefault,
+                firstPersonCamera = RaidCameraState.firstPersonDefault,
+                cameraOrbitActive = false,
+            )
+        }
+    }
+
+    private val activeCamera: RaidCameraState
+        get() = if (_state.value.cameraMode == RaidCameraMode.firstPerson) {
+            _state.value.firstPersonCamera
+        } else {
+            _state.value.thirdPersonCamera
+        }
+
+    private fun updateActiveCamera(mutate: (RaidCameraState) -> RaidCameraState) {
+        _state.update {
+            if (it.cameraMode == RaidCameraMode.firstPerson) {
+                it.copy(firstPersonCamera = mutate(it.firstPersonCamera))
+            } else {
+                it.copy(thirdPersonCamera = mutate(it.thirdPersonCamera))
+            }
+        }
+    }
+
+    private fun applyControls(dt: Double) {
+        val snapshot = _state.value
+        if (snapshot.cameraOrbitActive) {
+            if (dt > 0) {
+                val next = RaidMath.applyCameraOrbit(
+                    padX, padY, orbitYaw, orbitPitch, dt,
+                    firstPerson = snapshot.cameraMode == RaidCameraMode.firstPerson,
+                )
+                updateActiveCamera { it.copy(yaw = next.first, pitch = next.second) }
+            }
+            setMove(0.0, 0.0)
+            return
+        }
+        val player = snapshot.world.selfPlayer
+        if (player != null && player.movementLocked) {
+            setMove(0.0, 0.0)
+            return
+        }
+        if (dt > 0) {
+            val steered = RaidMath.applyTankSteerAndStrafe(steerFacing, padX, padY, strafe, dt)
+            steerFacing = steered.first
+            setMove(steered.second, steered.third)
+            if (snapshot.mode == RaidPlayMode.live) {
+                snapshot.world.selfPlayer?.let { live ->
+                    _state.update { it.copy(world = it.world.replace(live.copy(facing = steerFacing))) }
+                }
+            }
+            return
+        }
+        val steered = RaidMath.applyTankSteerAndStrafe(steerFacing, 0.0, padY, strafe, 0.0)
+        setMove(steered.second, steered.third)
+    }
+
+    fun tapEntity(id: String) {
+        if (_state.value.mode == RaidPlayMode.sandbox) {
+            sandbox?.tap(id, nowSeconds())
+            pullSandbox()
+            return
+        }
+        val entity = _state.value.world.entity(id) ?: return
+        when (entity.kind) {
+            RaidEntityKind.mob -> {
+                _state.update { it.copy(world = it.world.copy(targetedId = id)) }
+                socket?.sendTarget(id)
+            }
+            RaidEntityKind.corpse -> socket?.sendAction("loot", targetId = id)
+            RaidEntityKind.item -> when {
+                entity.isGettable -> socket?.sendAction("pickup", targetId = id)
+                entity.isInteractive -> socket?.sendAction("use", targetId = id, verb = "drink")
+            }
+            RaidEntityKind.player, RaidEntityKind.obstacle -> {
+                _state.update { it.copy(world = it.world.copy(targetedId = id)) }
+                socket?.sendTarget(id)
+            }
+        }
+    }
+
+    fun command(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty()) return
+        if (_state.value.mode == RaidPlayMode.sandbox) {
+            sandbox?.command(text, nowSeconds())
+            pullSandbox()
+            if (sandbox?.isEnded == true) {
+                _state.update { it.copy(ended = true) }
+                onDismiss?.invoke()
+            }
+            return
+        }
+        socket?.sendAction("command", text = text)
+    }
+
+    fun submitCommand() {
+        val text = _state.value.commandText.trim()
+        _state.update { it.copy(commandText = "") }
+        command(text)
+    }
+
+    fun setCommandText(text: String) {
+        _state.update { it.copy(commandText = text) }
+    }
+
+    fun toggleKeyboard() {
+        _state.update { it.copy(showKeyboard = !it.showKeyboard) }
+    }
+
+    fun toggleCamera() {
+        _state.update {
+            it.copy(
+                cameraMode = if (it.cameraMode == RaidCameraMode.thirdPerson) {
+                    RaidCameraMode.firstPerson
+                } else {
+                    RaidCameraMode.thirdPerson
+                },
+            )
+        }
+    }
+
+    fun updateLiveFields(
+        host: String? = null,
+        raidId: String? = null,
+        token: String? = null,
+        playerId: String? = null,
+    ) {
+        _state.update {
+            it.copy(
+                liveHost = host ?: it.liveHost,
+                liveRaidId = raidId ?: it.liveRaidId,
+                liveToken = token ?: it.liveToken,
+                livePlayerId = playerId ?: it.livePlayerId,
+            )
+        }
+    }
+
+    fun dismiss() {
+        shutdown()
+        onDismiss?.invoke()
+    }
+
+    private fun handle(inbound: RaidInbound) {
+        when (inbound) {
+            is RaidInbound.RaidInit -> {
+                val message = inbound.message
+                val entities = message.entities.map { it.asEntity() }
+                val world = RaidWorld(
+                    raidId = message.raidId,
+                    roomId = message.roomId,
+                    selfId = message.selfId,
+                    initiatorId = message.initiatorId,
+                    map = RaidMapInfo(message.map.length, message.map.width, message.map.heightCap, message.map.mapId),
+                    startX = message.start.x,
+                    startZ = message.start.z,
+                    roomNorthHeading = RaidWorld.northHeading(message.start.x, message.start.z, entities),
+                    tickHz = message.tickHz,
+                    tick = 0,
+                    entities = entities,
+                )
+                steerFacing = world.selfPlayer?.facing ?: 0.0
+                _state.update { it.copy(world = world, status = "Live · room ${message.roomId}") }
+                appendLog("Raid started.")
+            }
+            is RaidInbound.StateTick -> {
+                _state.update { it.copy(world = it.world.copy(tick = inbound.message.tick)) }
+                mergeTick(inbound.message.entities.map { it.asEntity() }, nowSeconds())
+            }
+            is RaidInbound.Event -> handleEvent(inbound.message)
+            is RaidInbound.Text -> inbound.message.lines.forEach(::appendLog)
+            is RaidInbound.RaidEnd -> {
+                _state.update { it.copy(ended = true, status = "Raid ended") }
+                appendLog("Raid ended (${inbound.message.reason}).")
+                stopLive()
+            }
+            is RaidInbound.Pong -> Unit
+            is RaidInbound.CombatResult -> {
+                inbound.message.hits.forEach { hit ->
+                    val source = hit.sourceId
+                    val target = hit.targetId
+                    if (source != null && target == _state.value.world.selfId) {
+                        _state.update { it.copy(world = it.world.flashAttacker(source, nowSeconds())) }
+                    }
+                }
+                inbound.message.message?.let(::appendLog)
+            }
+            is RaidInbound.SpellResult -> {
+                val source = inbound.message.sourceId
+                if (source != null && inbound.message.targetIds.contains(_state.value.world.selfId)) {
+                    _state.update { it.copy(world = it.world.flashAttacker(source, nowSeconds())) }
+                }
+                inbound.message.message?.let(::appendLog)
+            }
+            is RaidInbound.CommandResult -> {
+                inbound.message.text?.let(::appendLog)
+            }
+        }
+    }
+
+    private fun mergeTick(incoming: List<RaidEntity>, now: Double) {
+        val previousWorld = _state.value.world
+        val previous = previousWorld.entities.associateBy { it.id }
+        val previousSelfHp = previousWorld.selfPlayer?.hp
+        val ids = incoming.map { it.id }.toSet()
+        val next = previousWorld.entities.filter { ids.contains(it.id) }.toMutableList()
+        for (entity in incoming) {
+            val index = next.indexOfFirst { it.id == entity.id }
+            if (index >= 0) next[index] = entity else next += entity
+        }
+        var world = previousWorld.copy(entities = next)
+        if (world.targetedId != null && world.entity(world.targetedId!!) == null) {
+            world = world.copy(targetedId = null)
+        }
+        if (_state.value.mode == RaidPlayMode.live) {
+            world.selfPlayer?.let { player ->
+                if (!player.movementLocked) {
+                    world = world.replace(player.copy(facing = steerFacing))
+                }
+            }
+        }
+        world = noteLiveAttacks(world, previous, previousSelfHp, now).expireAttackFlashes(now)
+        _state.update { it.copy(world = world) }
+    }
+
+    private fun noteLiveAttacks(
+        world: RaidWorld,
+        previous: Map<String, RaidEntity>,
+        previousSelfHp: Double?,
+        now: Double,
+    ): RaidWorld {
+        val player = world.selfPlayer ?: return world
+        var next = world
+        val hpDropped = (previousSelfHp ?: player.hp ?: 0.0) > (player.hp ?: 0.0) + 1e-9
+        for (entity in world.entities) {
+            if (entity.id == world.selfId) continue
+            val prior = previous[entity.id]
+            val enteredAttack = entity.animState == RaidAnimState.attack && prior?.animState != RaidAnimState.attack
+            val enteredCast = entity.animState == RaidAnimState.cast && prior?.animState != RaidAnimState.cast
+            if (!enteredAttack && !enteredCast) continue
+            val facingSelf = RaidMath.isFacing(entity.x, entity.z, entity.facing, player.x, player.z)
+            val inMelee = RaidMath.circlesInMeleeReach(
+                player.x, player.z, player.radius, entity.x, entity.z, entity.radius,
+            )
+            if (facingSelf || inMelee || hpDropped) {
+                next = next.flashAttacker(entity.id, now)
+            }
+        }
+        return next
+    }
+
+    private fun handleEvent(event: RaidEventMessage) {
+        val now = nowSeconds()
+        when (event.kind) {
+            "combat_result", "spell_result", "combat_hit" -> {
+                flashAttackerIfHittingSelf(event, now)
+                event.message?.let(::appendLog)
+            }
+            "spell_aoe" -> {
+                flashAttackerIfHittingSelf(event, now)
+                val sourceId = event.sourceId
+                val source = sourceId?.let { _state.value.world.entity(it) }
+                if (sourceId != null && source != null) {
+                    _state.update {
+                        it.copy(
+                            world = it.world.copy(
+                                aoeVisual = RaidAoEVisual(
+                                    sourceId, source.x, source.z, event.radius ?: RaidMath.aoeRadius, 1.2,
+                                ),
+                            ),
+                        )
+                    }
+                }
+                appendLog("${event.spell ?: "spell"} detonates.")
+            }
+            "action_rejected" -> appendLog(event.message ?: event.code ?: "Action rejected.")
+            "death" -> appendLog("Someone dies.")
+            "petrify" -> appendLog("A player turns to stone.")
+            "reconnect" -> appendLog("A player reconnects.")
+            "boss_down" -> appendLog("The boss is down.")
+            "loot" -> appendLog("Loot taken.")
+            "pickup" -> appendLog("Item picked up.")
+            "use" -> appendLog("Used.")
+            else -> event.message?.let(::appendLog)
+        }
+    }
+
+    private fun flashAttackerIfHittingSelf(event: RaidEventMessage, now: Double) {
+        val sourceId = event.sourceId ?: return
+        if (sourceId == _state.value.world.selfId) return
+        val hitSelf = event.targetId == _state.value.world.selfId ||
+            event.playerId == _state.value.world.selfId ||
+            event.hitIds?.contains(_state.value.world.selfId) == true
+        if (hitSelf) {
+            _state.update { it.copy(world = it.world.flashAttacker(sourceId, now)) }
+        }
+    }
+
+    private fun sendLiveMoveIfNeeded() {
+        val facing = steerFacing
+        val moveChanged = abs(moveX - lastSentMove.first) > 0.01 || abs(moveZ - lastSentMove.second) > 0.01
+        val facingChanged = lastSentFacing?.let { abs(RaidMath.wrapAngle(facing - it)) > 0.01 } ?: true
+        if (moveChanged || facingChanged || hypot(moveX, moveZ) > 0.05) {
+            socket?.sendMove(moveX, moveZ, facing)
+            lastSentMove = moveX to moveZ
+            lastSentFacing = facing
+        }
+    }
+
+    private fun startLoop() {
+        loopJob?.cancel()
+        lastTickNanos = 0L
+        loopJob = scope.launch {
+            while (isActive) {
+                val nowNanos = System.nanoTime()
+                if (lastTickNanos == 0L) {
+                    lastTickNanos = nowNanos
+                    delay(16)
+                    continue
+                }
+                val dt = minOf(0.1, (nowNanos - lastTickNanos) / 1_000_000_000.0)
+                lastTickNanos = nowNanos
+                applyControls(dt)
+                val sandboxEngine = sandbox
+                if (_state.value.mode == RaidPlayMode.sandbox && sandboxEngine != null) {
+                    sandboxEngine.tick(dt, nowSeconds())
+                    pullSandbox()
+                    sandboxEngine.world.selfPlayer?.facing?.let { steerFacing = it }
+                } else {
+                    _state.value.world.aoeVisual?.let { visual ->
+                        val remaining = visual.remaining - dt
+                        _state.update {
+                            it.copy(world = it.world.copy(aoeVisual = if (remaining > 0) visual.copy(remaining = remaining) else null))
+                        }
+                    }
+                }
+                if (_state.value.mode == RaidPlayMode.live) {
+                    _state.update { it.copy(world = it.world.expireAttackFlashes(nowSeconds())) }
+                    sendLiveMoveIfNeeded()
+                }
+                delay(16)
+            }
+        }
+    }
+
+    private fun pullSandbox() {
+        val engine = sandbox ?: return
+        _state.update { it.copy(world = engine.world, logLines = engine.log.takeLast(3)) }
+    }
+
+    private fun appendLog(line: String) {
+        _state.update {
+            val next = (it.logLines + line).takeLast(3)
+            it.copy(logLines = next)
+        }
+    }
+
+    private fun nowSeconds(): Double = System.currentTimeMillis() / 1000.0
+}
