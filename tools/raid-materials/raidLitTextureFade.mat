@@ -1,4 +1,5 @@
 material {
+    doubleSided : true,
     name : raidLitTextureFade,
     shadingModel : lit,
     blending : transparent,

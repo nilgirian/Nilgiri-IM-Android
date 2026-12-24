@@ -254,7 +254,10 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     private fun loadMaterial(path: String): Material {
         val bytes = context.assets.open(path).use { it.readBytes() }
-        val buffer = ByteBuffer.wrap(bytes)
+        val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+        buffer.put(bytes)
+        buffer.rewind()
+        retainedBuffers += buffer
         return Material.Builder().payload(buffer, bytes.size).build(engine)
     }
 
@@ -278,6 +281,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         scene.addEntity(fill)
 
         val ibl = IndirectLight.Builder()
+            .irradiance(1, floatArrayOf(0.55f, 0.58f, 0.62f))
             .intensity(30_000f)
             .build(engine)
         scene.indirectLight = ibl
@@ -531,9 +535,10 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
         val entity = EntityManager.get().create()
         val primitiveCount = if (secondary != null && mesh.frontIndexCount > 0) 2 else 1
+        val bodyCount = if (mesh.bodyIndexCount > 0) mesh.bodyIndexCount else mesh.indices.size
         val builder = RenderableManager.Builder(primitiveCount)
-            .boundingBox(Box(0f, 0f, 0f, 8f, 8f, 8f))
-            .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, mesh.bodyIndexCount.coerceAtLeast(mesh.indices.size))
+            .boundingBox(boundingBoxFor(mesh))
+            .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, bodyCount)
             .material(0, primary)
             .castShadows(false)
             .receiveShadows(false)
@@ -618,23 +623,77 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     }
 
     private fun uploadBitmap(bitmap: Bitmap, mipmaps: Boolean): Texture {
+        val source = if (bitmap.config == Bitmap.Config.ARGB_8888) {
+            bitmap
+        } else {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val levels = if (mipmaps) mipLevelCount(source.width, source.height) else 1
+        // DEFAULT is UPLOADABLE|SAMPLEABLE. generateMipmaps also needs GEN_MIPMAPPABLE,
+        // and the GLES blit path needs COLOR_ATTACHMENT.
+        val usage = if (mipmaps && levels > 1) {
+            Texture.Usage.DEFAULT or Texture.Usage.COLOR_ATTACHMENT or Texture.Usage.GEN_MIPMAPPABLE
+        } else {
+            Texture.Usage.DEFAULT
+        }
         val texture = Texture.Builder()
-            .width(bitmap.width)
-            .height(bitmap.height)
-            .levels(if (mipmaps) 0xff else 1)
+            .width(source.width)
+            .height(source.height)
+            .levels(levels)
             .sampler(Texture.Sampler.SAMPLER_2D)
             .format(Texture.InternalFormat.SRGB8_A8)
+            .usage(usage)
             .build(engine)
-        val buffer = ByteBuffer.allocateDirect(bitmap.byteCount).order(ByteOrder.nativeOrder())
-        bitmap.copyPixelsToBuffer(buffer)
+        val buffer = ByteBuffer.allocateDirect(source.byteCount).order(ByteOrder.nativeOrder())
+        source.copyPixelsToBuffer(buffer)
         buffer.rewind()
         retainedBuffers += buffer
         texture.setImage(
             engine, 0,
             Texture.PixelBufferDescriptor(buffer, Texture.Format.RGBA, Texture.Type.UBYTE),
         )
-        if (mipmaps) texture.generateMipmaps(engine)
+        if (mipmaps && levels > 1) texture.generateMipmaps(engine)
+        if (source !== bitmap) source.recycle()
         return texture
+    }
+
+    private fun mipLevelCount(width: Int, height: Int): Int {
+        var levels = 1
+        var size = max(width, height)
+        while (size > 1) {
+            size /= 2
+            levels++
+        }
+        return levels
+    }
+
+    private fun boundingBoxFor(mesh: RaidMesh): Box {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+        var i = 0
+        while (i < mesh.positions.size) {
+            val x = mesh.positions[i]
+            val y = mesh.positions[i + 1]
+            val z = mesh.positions[i + 2]
+            if (x < minX) minX = x
+            if (y < minY) minY = y
+            if (z < minZ) minZ = z
+            if (x > maxX) maxX = x
+            if (y > maxY) maxY = y
+            if (z > maxZ) maxZ = z
+            i += 3
+        }
+        val cx = (minX + maxX) * 0.5f
+        val cy = (minY + maxY) * 0.5f
+        val cz = (minZ + maxZ) * 0.5f
+        val hx = max((maxX - minX) * 0.5f, 0.01f)
+        val hy = max((maxY - minY) * 0.5f, 0.01f)
+        val hz = max((maxZ - minZ) * 0.5f, 0.01f)
+        return Box(cx, cy, cz, hx, hy, hz)
     }
 
     private fun setTransform(entity: Int, matrix: FloatArray) {

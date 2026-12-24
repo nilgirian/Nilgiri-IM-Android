@@ -35,7 +35,8 @@ object RaidMeshes {
             0f, 1f, 0f,
         )
         val uvs = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
-        val indices = intArrayOf(0, 2, 1, 0, 3, 2)
+        // CCW when viewed from +Y so the floor stays front-facing under GLES back-face culling.
+        val indices = intArrayOf(0, 1, 2, 0, 2, 3)
         return RaidMesh(positions, normals, uvs, indices, indices.size, 0)
     }
 

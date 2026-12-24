@@ -1,4 +1,5 @@
 material {
+    doubleSided : true,
     name : raidUnlitColor,
     shadingModel : unlit,
     blending : transparent,

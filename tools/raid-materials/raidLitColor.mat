@@ -1,4 +1,5 @@
 material {
+    doubleSided : true,
     name : raidLitColor,
     shadingModel : lit,
     parameters : [
