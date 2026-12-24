@@ -15,7 +15,7 @@ class RaidFilamentView(
     private val session: RaidSession,
 ) : FrameLayout(context) {
     private val surface = SurfaceView(context)
-    private val renderer = RaidFilamentRenderer(context.applicationContext)
+    private val renderer: RaidFilamentRenderer
     private var lastTwoX = 0f
     private var lastTwoY = 0f
     private var twoFinger = false
@@ -30,6 +30,8 @@ class RaidFilamentView(
     )
 
     init {
+        RaidFilamentNative.ensureLoaded()
+        renderer = RaidFilamentRenderer(context.applicationContext)
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         renderer.onTapEntity = { session.tapEntity(it) }
         renderer.attach(surface)

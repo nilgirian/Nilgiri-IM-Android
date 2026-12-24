@@ -24,7 +24,6 @@ import com.google.android.filament.VertexBuffer
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
-import com.google.android.filament.utils.Utils
 import net.nilgiri.imclient.raid.RaidCameraMode
 import net.nilgiri.imclient.raid.RaidEntity
 import net.nilgiri.imclient.raid.RaidEntityKind
@@ -47,7 +46,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private val view: View
     private val camera: Camera
     private val cameraEntity: Int
-    private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
+    private val uiHelper: UiHelper
     private var swapChain: SwapChain? = null
     private var surfaceView: SurfaceView? = null
     private var viewportWidth = 1
@@ -61,16 +60,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     private var hexTexture: Texture? = null
     private var brickTexture: Texture? = null
-    private val sampler = TextureSampler(
-        TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
-        TextureSampler.MagFilter.LINEAR,
-        TextureSampler.WrapMode.REPEAT,
-    )
-    private val clampSampler = TextureSampler(
-        TextureSampler.MinFilter.LINEAR,
-        TextureSampler.MagFilter.LINEAR,
-        TextureSampler.WrapMode.CLAMP_TO_EDGE,
-    )
+    private val sampler: TextureSampler
+    private val clampSampler: TextureSampler
 
     private val gpuMeshes = mutableListOf<GpuMesh>()
     private val entities = mutableMapOf<String, EntityVisual>()
@@ -88,8 +79,25 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     var onTapEntity: ((String) -> Unit)? = null
 
+    companion object {
+        init {
+            RaidFilamentNative.ensureLoaded()
+        }
+    }
+
     init {
-        Utils.init()
+        RaidFilamentNative.ensureLoaded()
+        sampler = TextureSampler(
+            TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+            TextureSampler.MagFilter.LINEAR,
+            TextureSampler.WrapMode.REPEAT,
+        )
+        clampSampler = TextureSampler(
+            TextureSampler.MinFilter.LINEAR,
+            TextureSampler.MagFilter.LINEAR,
+            TextureSampler.WrapMode.CLAMP_TO_EDGE,
+        )
+        uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
         engine = Engine.create()
         renderer = engine.createRenderer()
         scene = engine.createScene()
