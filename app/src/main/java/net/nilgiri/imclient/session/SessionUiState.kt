@@ -7,6 +7,7 @@ import net.nilgiri.imclient.data.model.CreateStep
 import net.nilgiri.imclient.data.model.DEVICE_CHARACTER_LIMIT
 import net.nilgiri.imclient.data.model.LineDto
 import net.nilgiri.imclient.data.model.OutageKind
+import net.nilgiri.imclient.raid.RaidLaunchRequest
 import net.nilgiri.imclient.ui.terminal.AnsiState
 
 /** Which root screen is up. Mirrors iOS `RootView`. */
@@ -143,6 +144,11 @@ data class SessionUiState(
     /** One section per server step whose info was copied, in arrival order. */
     val createLog: List<CreateLogSection> = emptyList(),
     val createBusy: Boolean = false,
+    /**
+     * Live `NILGIRI-RAID` handoff waiting for [net.nilgiri.imclient.raid.RaidActivity].
+     * Null after the play screen consumes it.
+     */
+    val pendingRaidLaunch: RaidLaunchRequest? = null,
 ) {
     /**
      * iOS `RootView`, plus its add-character cover: a login (or creation) for

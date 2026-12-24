@@ -32,6 +32,7 @@ import kotlinx.coroutines.delay
 import net.nilgiri.imclient.data.local.CharacterPreferences
 import net.nilgiri.imclient.data.local.PlaySwitch
 import net.nilgiri.imclient.push.PushNotifications
+import net.nilgiri.imclient.raid.RaidActivity
 import net.nilgiri.imclient.session.ImSessionManager
 import net.nilgiri.imclient.session.Screen
 import net.nilgiri.imclient.ui.screens.CharacterCreateScreen
@@ -76,6 +77,13 @@ fun NilgiriImApp(
     }
 
     NotificationPermissionRequest(signedIn = state.signedIn)
+
+    val pendingRaid = state.pendingRaidLaunch
+    LaunchedEffect(pendingRaid) {
+        val launch = pendingRaid ?: return@LaunchedEffect
+        session.consumePendingRaidLaunch()
+        context.startActivity(RaidActivity.liveIntent(context, launch))
+    }
 
     // Launch cover only (iOS PR #183): session restore already started in
     // MainActivity and is not gated on it. MainActivity passes true only on a

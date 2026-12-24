@@ -73,9 +73,20 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
-fun RaidScreen(playerName: String, onClose: () -> Unit) {
+fun RaidScreen(
+    playerName: String,
+    onClose: () -> Unit,
+    autoLive: Boolean = false,
+    wsUrl: String = "",
+    raidId: String = "",
+    joinToken: String = "",
+    roomId: Int = 0,
+    playerId: String = "",
+) {
     val context = LocalContext.current
-    val session = remember { RaidSession(playerName) }
+    val session = remember(playerName, autoLive, wsUrl, raidId, joinToken) {
+        RaidSession(playerName, autoLive = autoLive)
+    }
     val state by session.state.collectAsStateWithLifecycle()
     val menu = remember { ActionMenuStore(context) }
     val actionDrawer = rememberEdgeDrawerState()
@@ -83,6 +94,15 @@ fun RaidScreen(playerName: String, onClose: () -> Unit) {
     var filamentView by remember { mutableStateOf<RaidFilamentView?>(null) }
 
     LaunchedEffect(playerName) { menu.reload(playerName) }
+    LaunchedEffect(autoLive, wsUrl, raidId, joinToken, playerId, roomId) {
+        if (!autoLive) return@LaunchedEffect
+        session.connectLive(
+            url = wsUrl,
+            token = joinToken,
+            raidId = raidId,
+            playerId = playerId,
+        )
+    }
     DisposableEffect(session) {
         session.onDismiss = onClose
         onDispose {

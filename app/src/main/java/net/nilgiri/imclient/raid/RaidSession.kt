@@ -55,10 +55,17 @@ data class RaidUiState(
 )
 
 /** Shared raid session for the landscape viewport. Sandbox runs locally; live mode speaks PROTOCOL.md. */
-class RaidSession(val playerName: String) {
+class RaidSession(
+    val playerName: String,
+    private val autoLive: Boolean = false,
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(
-        RaidUiState(world = RaidWorld.room1202Sandbox(playerName)),
+        RaidUiState(
+            world = RaidWorld.room1202Sandbox(playerName),
+            mode = if (autoLive) RaidPlayMode.live else RaidPlayMode.sandbox,
+            status = if (autoLive) "Connecting…" else "Sandbox",
+        ),
     )
     val state: StateFlow<RaidUiState> = _state
 
@@ -77,7 +84,7 @@ class RaidSession(val playerName: String) {
     var onDismiss: (() -> Unit)? = null
 
     init {
-        startSandbox()
+        if (!autoLive) startSandbox()
     }
 
     fun startSandbox() {
@@ -107,20 +114,39 @@ class RaidSession(val playerName: String) {
         startLoop()
     }
 
-    fun connectLive() {
+    fun connectLive(
+        url: String? = null,
+        token: String? = null,
+        raidId: String? = null,
+        playerId: String? = null,
+    ) {
         val snapshot = _state.value
-        val url = RaidWire.websocketURL(snapshot.liveHost)
-        if (url == null) {
+        val resolvedUrl = RaidWire.websocketURL(url ?: snapshot.liveHost)
+        if (resolvedUrl == null) {
             appendLog("Enter a raid host.")
+            if (autoLive) onDismiss?.invoke()
             return
         }
-        val token = snapshot.liveToken.trim()
-        if (token.isEmpty()) {
+        val resolvedToken = (token ?: snapshot.liveToken).trim()
+        if (resolvedToken.isEmpty()) {
             appendLog("Enter a join token.")
+            if (autoLive) onDismiss?.invoke()
             return
         }
+        val resolvedRaidId = (raidId ?: snapshot.liveRaidId).trim().ifEmpty { null }
+        val resolvedPlayerId = (playerId ?: snapshot.livePlayerId).trim().ifEmpty { null }
         sandbox = null
-        _state.update { it.copy(mode = RaidPlayMode.live, ended = false, status = "Connecting…") }
+        _state.update {
+            it.copy(
+                mode = RaidPlayMode.live,
+                ended = false,
+                status = "Connecting…",
+                liveHost = resolvedUrl,
+                liveRaidId = resolvedRaidId.orEmpty(),
+                liveToken = resolvedToken,
+                livePlayerId = resolvedPlayerId.orEmpty(),
+            )
+        }
         val client = RaidWebSocketClient()
         client.onStatus = { line ->
             _state.update { it.copy(status = line) }
@@ -129,6 +155,10 @@ class RaidSession(val playerName: String) {
         client.onClosed = { reason ->
             _state.update { it.copy(status = "Disconnected") }
             appendLog(reason)
+            if (autoLive) {
+                stopLive()
+                onDismiss?.invoke()
+            }
         }
         client.onInbound = { inbound ->
             scope.launch { handle(inbound) }
@@ -142,10 +172,10 @@ class RaidSession(val playerName: String) {
         lastSentFacing = null
         setMove(0.0, 0.0)
         client.connect(
-            url = url,
-            token = token,
-            raidId = snapshot.liveRaidId.trim().ifEmpty { null },
-            playerId = snapshot.livePlayerId.trim().ifEmpty { null },
+            url = resolvedUrl,
+            token = resolvedToken,
+            raidId = resolvedRaidId,
+            playerId = resolvedPlayerId,
         )
         startLoop()
     }
@@ -403,6 +433,7 @@ class RaidSession(val playerName: String) {
                 _state.update { it.copy(ended = true, status = "Raid ended") }
                 appendLog("Raid ended (${inbound.message.reason}).")
                 stopLive()
+                onDismiss?.invoke()
             }
             is RaidInbound.Pong -> Unit
             is RaidInbound.CombatResult -> {

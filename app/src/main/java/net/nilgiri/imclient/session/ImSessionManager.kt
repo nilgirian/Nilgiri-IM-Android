@@ -52,6 +52,8 @@ import net.nilgiri.imclient.data.network.ImApiClient
 import net.nilgiri.imclient.data.network.ImServer
 import net.nilgiri.imclient.data.sync.PrefsSync
 import net.nilgiri.imclient.push.PushRegistration
+import net.nilgiri.imclient.raid.RaidHandoffPayload
+import net.nilgiri.imclient.raid.RaidLaunchRequest
 import net.nilgiri.imclient.ui.terminal.Ansi
 import net.nilgiri.imclient.ui.terminal.AnsiState
 import java.io.IOException
@@ -100,7 +102,11 @@ class ImSessionManager(
             field = value
             ui { copy(signedIn = value != null) }
             // No bearer: prefs stop syncing (iOS `notePrefsSession` clear).
-            if (value == null) prefsSync.detach()
+            if (value == null) {
+                prefsSync.detach()
+                launchedRaidKeys.clear()
+                if (current.pendingRaidLaunch != null) ui { copy(pendingRaidLaunch = null) }
+            }
         }
     private var sessionId: String? = null
     private var lastSeq: Long = 0
@@ -144,6 +150,9 @@ class ImSessionManager(
     private var completingDeletion = false
     private var didRestore = false
     private var didAutoLogin = false
+
+    /** `(raid_id, join_token)` pairs already launched, so replayed lines stay quiet. */
+    private val launchedRaidKeys = HashSet<String>()
 
     /** One detached re-login at a time; a poll tick during it does not post another. */
     private var reconnectInFlight = false
@@ -3055,6 +3064,10 @@ class ImSessionManager(
      */
     private fun presentable(line: LineDto, live: Boolean, adoptDeath: Boolean = true): LineDto? {
         if (!shouldShow(line)) return null
+        if (RaidHandoffPayload.isHandoffLine(line.text, line.kind)) {
+            noteRaidHandoff(line, live)
+            return null
+        }
         val stripped = HmvPrompt.strip(line.text)
         val announced = HmvPrompt.announcedAlarm(line.text)
         if (line.seq >= headerSeq) {
@@ -3089,6 +3102,40 @@ class ImSessionManager(
     /** Off by default; a missing key is off and is not written. */
     private fun showsHmvInScrollback(): Boolean =
         playSwitches.isOn(character, PlaySwitch.ShowHmvInScrollback)
+
+    /**
+     * A live handoff (or a login/since replay still inside the join-token
+     * window) opens landscape raid mode. Duplicate `(raid_id, join_token)`
+     * pairs are ignored.
+     */
+    private fun noteRaidHandoff(line: LineDto, live: Boolean) {
+        if (!current.signedIn) return
+        val payload = RaidHandoffPayload.parse(line.text, line.kind) ?: return
+        if (!live) {
+            val age = System.currentTimeMillis() - line.at
+            if (line.at <= 0L || age > RAID_HANDOFF_LAUNCH_WINDOW_MS) return
+        }
+        if (!launchedRaidKeys.add(payload.launchKey)) return
+        val player = character?.trim().orEmpty().ifEmpty { name.trim() }.ifEmpty { "player" }
+        val wsUrl = RaidHandoffPayload.resolveWsUrl(payload.wsUrl)
+        ui {
+            copy(
+                pendingRaidLaunch = RaidLaunchRequest(
+                    wsUrl = wsUrl,
+                    raidId = payload.raidId,
+                    joinToken = payload.joinToken,
+                    roomId = payload.roomId,
+                    playerName = player,
+                    playerId = payload.playerId,
+                ),
+            )
+        }
+    }
+
+    /** The root view calls this after it starts [net.nilgiri.imclient.raid.RaidActivity]. */
+    fun consumePendingRaidLaunch() {
+        if (current.pendingRaidLaunch != null) ui { copy(pendingRaidLaunch = null) }
+    }
 
     /** Exits are read with the prompt removed, whether or not the log keeps it. */
     private fun textForExitScan(line: LineDto, shown: LineDto): String =
@@ -3766,6 +3813,9 @@ class ImSessionManager(
 
         /** iOS: a prompt and the death sentence within 2.5 s start one overlay. */
         private const val DEATH_BANNER_DEBOUNCE_MS = 2_500L
+
+        /** Join tokens last 60 s; a slightly wider window covers login replay. */
+        private const val RAID_HANDOFF_LAUNCH_WINDOW_MS = 120_000L
 
         /** `say` plus [text], unless it already is a `say` line (any case). */
         fun sayLine(text: String): String {
