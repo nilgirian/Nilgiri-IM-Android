@@ -80,6 +80,10 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     var onTapEntity: ((String) -> Unit)? = null
 
     companion object {
+        /** ~27% smaller than the original 4.4 ft nameplate. */
+        const val LABEL_WORLD_HEIGHT = 3.2f
+        const val LABEL_CLEARANCE = 0.45f
+
         init {
             RaidFilamentNative.ensureLoaded()
         }
@@ -342,7 +346,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val frontInstance = litColor.createInstance()
         val renderable = addMesh(mesh, bodyInstance, if (mesh.frontIndexCount > 0) frontInstance else null)
         val labelInstance = unlitBillboard.createInstance()
-        val label = addMesh(RaidMeshes.billboard(4.4f, 4.4f), labelInstance)
+        val label = addMesh(RaidMeshes.billboard(LABEL_WORLD_HEIGHT, LABEL_WORLD_HEIGHT), labelInstance)
         return EntityVisual(entity.id, renderable, label, bodyInstance, frontInstance, labelInstance, meshKey(entity), "")
     }
 
@@ -396,12 +400,15 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             visual.labelKey = labelKey
         }
         val labelY = if (fallen) {
-            (entity.radius * 2).toFloat() + 0.5f + 2.2f
+            (entity.radius * 2).toFloat() + LABEL_CLEARANCE + LABEL_WORLD_HEIGHT / 2f
         } else {
-            entity.height.toFloat() + 0.5f + 2.2f
+            entity.height.toFloat() + LABEL_CLEARANCE + LABEL_WORLD_HEIGHT / 2f
         }
         val labelWorld = translation(entity.x.toFloat(), entity.y.toFloat() + labelY, entity.z.toFloat())
-        setTransform(visual.label, labelWorld * billboardMatrix() * scaleMatrix(4.4f * visual.labelAspect, 4.4f, 1f))
+        setTransform(
+            visual.label,
+            labelWorld * billboardMatrix() * scaleMatrix(LABEL_WORLD_HEIGHT * visual.labelAspect, LABEL_WORLD_HEIGHT, 1f),
+        )
         setVisible(visual.label, !hideSelf)
     }
 
@@ -710,16 +717,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         scene.removeEntity(visual.label)
     }
 
-    private fun billboardMatrix(): FloatArray {
-        val cam = lastCameraTransform
-        // camera columns: right, up, -forward
-        return floatArrayOf(
-            cam[0], cam[1], cam[2], 0f,
-            cam[4], cam[5], cam[6], 0f,
-            -cam[8], -cam[9], -cam[10], 0f,
-            0f, 0f, 0f, 1f,
-        )
-    }
+    private fun billboardMatrix(): FloatArray = RaidMath.makeBillboardMatrix(lastCameraTransform)
 
     private data class Ray(val ox: Float, val oy: Float, val oz: Float, val dx: Float, val dy: Float, val dz: Float)
 

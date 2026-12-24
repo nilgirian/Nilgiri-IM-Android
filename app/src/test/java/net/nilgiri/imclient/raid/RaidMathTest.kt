@@ -117,6 +117,44 @@ class RaidMathTest {
     }
 
     @Test
+    fun billboardBasisFacesCameraAndKeepsTextUpright() {
+        val camera = RaidMath.makeLevelCameraTransform(0f, 5.2f, 0f, 0f, 5.2f, 10f)
+        val billboard = RaidMath.makeBillboardMatrix(camera)
+        // Local +X is camera-right, +Y is camera-up, +Z is -camForward so the
+        // textured front faces the camera instead of showing a mirrored back.
+        assertEquals(camera[0], billboard[0], 1e-5f)
+        assertEquals(camera[1], billboard[1], 1e-5f)
+        assertEquals(camera[2], billboard[2], 1e-5f)
+        assertEquals(camera[4], billboard[4], 1e-5f)
+        assertEquals(camera[5], billboard[5], 1e-5f)
+        assertEquals(camera[6], billboard[6], 1e-5f)
+        assertEquals(camera[8], billboard[8], 1e-5f)
+        assertEquals(camera[9], billboard[9], 1e-5f)
+        assertEquals(camera[10], billboard[10], 1e-5f)
+        assertTrue("billboard up must keep a positive world-up component", billboard[5] > 0f)
+
+        // Bitmap row 0 is the top and uploads to v = 0. Top-left of the quad
+        // samples the top-left of the bitmap; bottom-right samples the bottom-right.
+        val mesh = net.nilgiri.imclient.raid.filament.RaidMeshes.billboard(2f, 2f)
+        assertEquals(-1f, mesh.positions[0], 0f)
+        assertEquals(-1f, mesh.positions[1], 0f)
+        assertEquals(0f, mesh.uvs[0], 0f)
+        assertEquals(1f, mesh.uvs[1], 0f)
+        assertEquals(1f, mesh.positions[3], 0f)
+        assertEquals(-1f, mesh.positions[4], 0f)
+        assertEquals(1f, mesh.uvs[2], 0f)
+        assertEquals(1f, mesh.uvs[3], 0f)
+        assertEquals(1f, mesh.positions[6], 0f)
+        assertEquals(1f, mesh.positions[7], 0f)
+        assertEquals(1f, mesh.uvs[4], 0f)
+        assertEquals(0f, mesh.uvs[5], 0f)
+        assertEquals(-1f, mesh.positions[9], 0f)
+        assertEquals(1f, mesh.positions[10], 0f)
+        assertEquals(0f, mesh.uvs[6], 0f)
+        assertEquals(0f, mesh.uvs[7], 0f)
+    }
+
+    @Test
     fun frontalLosAndSelfHealFacing() {
         assertTrue(RaidMath.isFacing(0.0, 0.0, 0.0, 10.0, 0.0))
         assertFalse(RaidMath.isFacing(0.0, 0.0, 0.0, -10.0, 0.0))

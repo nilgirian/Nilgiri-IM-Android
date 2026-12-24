@@ -539,6 +539,18 @@ object RaidMath {
         )
     }
 
+    /**
+     * Billboard basis facing the camera: local `+X` is camera-right, local `+Y` is
+     * camera-up, local `+Z` is `-camForward`. [cameraTransform] is the Filament
+     * camera model matrix whose columns are `(right, up, -forward, position)`.
+     */
+    fun makeBillboardMatrix(cameraTransform: FloatArray): FloatArray = floatArrayOf(
+        cameraTransform[0], cameraTransform[1], cameraTransform[2], 0f,
+        cameraTransform[4], cameraTransform[5], cameraTransform[6], 0f,
+        cameraTransform[8], cameraTransform[9], cameraTransform[10], 0f,
+        0f, 0f, 0f, 1f,
+    )
+
     fun wrapAngle(radians: Double): Double {
         var angle = radians
         while (angle > PI) angle -= 2 * PI

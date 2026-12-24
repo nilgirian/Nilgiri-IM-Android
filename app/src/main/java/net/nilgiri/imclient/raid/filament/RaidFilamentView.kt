@@ -35,11 +35,16 @@ class RaidFilamentView(
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         renderer.onTapEntity = { session.tapEntity(it) }
         renderer.attach(surface)
+        // Only handle pointers that land on the 3D viewport. Returning true still
+        // keeps this view as the target for those pointers, but Compose overlays
+        // (D-pad, strafe) sit above this AndroidView and receive their own hits.
         surface.setOnTouchListener { _, event ->
             scaleDetector.onTouchEvent(event)
             handleTouch(event)
             true
         }
+        isClickable = false
+        surface.isClickable = false
     }
 
     fun apply(state: RaidUiState) {
