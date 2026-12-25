@@ -457,7 +457,7 @@ class RaidSandboxEngine(playerName: String) {
             return
         }
         if (verb == "drink") {
-            val fountain = world.entities.firstOrNull { it.label == "fountain" }
+            val fountain = world.entities.firstOrNull { it.kind == RaidEntityKind.item && it.matchesCommandName("fountain") }
             if (fountain != null) {
                 val next = use(player, fountain.id, "drink", now)
                 world = world.replace(next)
@@ -468,7 +468,7 @@ class RaidSandboxEngine(playerName: String) {
         }
         if (verb == "loot" || verb == "get" || lower.contains("corpse")) {
             if (lower.contains("coin")) {
-                world.entities.firstOrNull { it.label == "coin" }?.let {
+                world.entities.firstOrNull { it.kind == RaidEntityKind.item && it.matchesCommandName("coin") }?.let {
                     pickup(player, it.id, now)
                     return
                 }

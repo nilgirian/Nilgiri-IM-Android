@@ -226,6 +226,7 @@ data class RaidWorld(
                     animState = RaidAnimState.idle,
                     flags = itemFlags,
                     vnum = item.vnum,
+                    keyword = info.keyword,
                 )
             }
             for (npc in blueprint.npcs) {

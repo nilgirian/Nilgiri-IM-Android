@@ -413,16 +413,16 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         setVisible(visual.body, !hideSelf)
 
         val flashing = world.isAttackFlashing(entity.id, now)
-        val wrapNpc = wrapsNpcNameplate(entity)
-        val lineCount = if (wrapNpc) max(RaidMath.wrapNameplate(entity.label).size, 1) else 1
+        val wrapLabel = wrapsNameplate(entity)
+        val lineCount = if (wrapLabel) max(RaidMath.wrapNameplate(entity.label).size, 1) else 1
         val labelKey = buildString {
             if (flashing) append("flash:")
-            if (wrapNpc) append("wrap:")
+            if (wrapLabel) append("wrap:")
             append(entity.label)
         }
         if (visual.labelKey != labelKey) {
             val cached = labelCache.getOrPut(labelKey) {
-                val bitmap = RaidTextures.nameplate(entity.label, flashing, wrapNpc)
+                val bitmap = RaidTextures.nameplate(entity.label, flashing, wrapLabel)
                 uploadBitmap(bitmap, mipmaps = false) to (bitmap.width.toFloat() / max(bitmap.height, 1))
             }
             visual.labelInstance.setParameter("albedo", cached.first, clampSampler)
@@ -452,8 +452,9 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         else -> RaidMeshes.box((entity.radius * 2).toFloat(), entity.height.toFloat(), (entity.radius * 2).toFloat())
     }
 
-    private fun wrapsNpcNameplate(entity: RaidEntity): Boolean =
+    private fun wrapsNameplate(entity: RaidEntity): Boolean =
         entity.kind == RaidEntityKind.mob ||
+            entity.kind == RaidEntityKind.item ||
             (entity.kind == RaidEntityKind.corpse && !entity.isPlayerCorpse)
 
     private fun meshKey(entity: RaidEntity): String {
@@ -471,14 +472,20 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         return when (entity.kind) {
             RaidEntityKind.player -> floatArrayOf(0.35f, 0.65f, 0.95f)
             RaidEntityKind.mob -> if (entity.isBoss) floatArrayOf(0.55f, 0.20f, 0.55f) else floatArrayOf(0.75f, 0.45f, 0.20f)
-            RaidEntityKind.item -> when (entity.label) {
-                "coin" -> floatArrayOf(0.90f, 0.75f, 0.20f)
-                "fountain" -> floatArrayOf(0.30f, 0.55f, 0.85f)
+            RaidEntityKind.item -> when {
+                itemLooksLike(entity, "coin") -> floatArrayOf(0.90f, 0.75f, 0.20f)
+                itemLooksLike(entity, "fountain") -> floatArrayOf(0.30f, 0.55f, 0.85f)
                 else -> floatArrayOf(0.60f, 0.60f, 0.60f)
             }
             RaidEntityKind.obstacle -> floatArrayOf(0.45f, 0.45f, 0.45f)
             RaidEntityKind.corpse -> floatArrayOf(0.35f, 0.22f, 0.18f)
         }
+    }
+
+    private fun itemLooksLike(entity: RaidEntity, token: String): Boolean {
+        val keyword = entity.keyword?.trim()?.lowercase().orEmpty()
+        if (keyword == token) return true
+        return entity.label.lowercase().contains(token)
     }
 
     private fun updateCamera(state: RaidUiState) {

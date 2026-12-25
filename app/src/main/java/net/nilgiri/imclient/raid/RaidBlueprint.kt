@@ -162,6 +162,7 @@ object RaidCatalog {
         val interactive: Boolean,
         val height: Double,
         val modelId: String,
+        val keyword: String,
     )
 
     data class MobInfo(
@@ -175,9 +176,30 @@ object RaidCatalog {
     )
 
     fun item(vnum: Int): ItemInfo = when (vnum) {
-        21 -> ItemInfo("coin", gettable = true, interactive = false, height = RaidMath.coinHeight, modelId = "item_coin")
-        3033 -> ItemInfo("fountain", gettable = false, interactive = true, height = RaidMath.fountainHeight, modelId = "item_fountain")
-        else -> ItemInfo("item", gettable = false, interactive = false, height = 1.0, modelId = "item_generic")
+        21 -> ItemInfo(
+            "a gold coin",
+            gettable = true,
+            interactive = false,
+            height = RaidMath.coinHeight,
+            modelId = "item_coin",
+            keyword = "coin",
+        )
+        3033 -> ItemInfo(
+            "a marble fountain",
+            gettable = false,
+            interactive = true,
+            height = RaidMath.fountainHeight,
+            modelId = "item_fountain",
+            keyword = "fountain",
+        )
+        else -> ItemInfo(
+            "item",
+            gettable = false,
+            interactive = false,
+            height = 1.0,
+            modelId = "item_generic",
+            keyword = "item",
+        )
     }
 
     fun mob(vnum: Int, boss: Boolean): MobInfo = when (vnum) {

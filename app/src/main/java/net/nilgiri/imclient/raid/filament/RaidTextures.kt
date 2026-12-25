@@ -103,8 +103,8 @@ object RaidTextures {
         return bitmap
     }
 
-    fun nameplate(text: String, flashing: Boolean, wrapNpc: Boolean = false): Bitmap {
-        val lines = if (wrapNpc) {
+    fun nameplate(text: String, flashing: Boolean, wrapLabel: Boolean = false): Bitmap {
+        val lines = if (wrapLabel) {
             RaidMath.wrapNameplate(text).map { it.ifEmpty { " " } }
         } else {
             listOf(text.ifEmpty { " " })
@@ -114,7 +114,7 @@ object RaidTextures {
             typeface = Typeface.DEFAULT_BOLD
             textSize = 72f
             color = fill
-            textAlign = if (wrapNpc) Paint.Align.CENTER else Paint.Align.LEFT
+            textAlign = if (wrapLabel) Paint.Align.CENTER else Paint.Align.LEFT
         }
         val shadow = Paint(paint).apply { color = Color.BLACK }
         val width = lines.maxOf { paint.measureText(it) }
@@ -126,7 +126,7 @@ object RaidTextures {
         val bmpH = max(1, (textHeight * lines.size + padding * 2 + shadowOffset).toInt())
         val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val x = if (wrapNpc) padding + width / 2f else padding
+        val x = if (wrapLabel) padding + width / 2f else padding
         for ((index, line) in lines.withIndex()) {
             val y = padding - fm.ascent + index * textHeight
             canvas.drawText(line, x + shadowOffset, y + shadowOffset, shadow)

@@ -16,6 +16,8 @@ class RaidMathTest {
     fun wrapNameplateBreaksNpcShortDescriptionsEveryTwelveCharacters() {
         assertEquals(listOf("the beastly", "fido"), RaidMath.wrapNameplate("the beastly fido"))
         assertEquals(listOf("the giant", "spider"), RaidMath.wrapNameplate("the giant spider"))
+        assertEquals(listOf("a gold coin"), RaidMath.wrapNameplate("a gold coin"))
+        assertEquals(listOf("a marble", "fountain"), RaidMath.wrapNameplate("a marble fountain"))
         assertEquals(listOf("fido"), RaidMath.wrapNameplate("fido"))
         assertEquals(listOf("twelve chars"), RaidMath.wrapNameplate("twelve chars"))
         val longWord = "abcdefghijklmnopqrstuvwxy"

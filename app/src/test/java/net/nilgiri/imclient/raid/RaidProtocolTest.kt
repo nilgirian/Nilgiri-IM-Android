@@ -99,6 +99,16 @@ class RaidProtocolTest {
         )
         assertEquals(null, unlabeled.keyword)
         assertEquals("fido", unlabeled.asEntity().commandKeyword)
+        val item = RaidWire.json.decodeFromString<RaidEntityDTO>(
+            """{"id":"item-21","kind":"item","label":"a gold coin","keyword":"coin","x":250,"z":125,"radius":1}""",
+        )
+        assertEquals("coin", item.keyword)
+        assertEquals("coin", item.asEntity().commandKeyword)
+        val unlabeledItem = RaidWire.json.decodeFromString<RaidEntityDTO>(
+            """{"id":"item-3033","kind":"item","label":"a marble fountain","x":750,"z":375,"radius":1}""",
+        )
+        assertEquals(null, unlabeledItem.keyword)
+        assertEquals("fountain", unlabeledItem.asEntity().commandKeyword)
     }
 
     @Test
