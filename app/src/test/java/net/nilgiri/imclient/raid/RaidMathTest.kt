@@ -68,6 +68,36 @@ class RaidMathTest {
     }
 
     @Test
+    fun entranceSemicircleArchesInwardFromEachWall() {
+        assertEquals(2.5, RaidMath.entranceMarkerRadius, 1e-9)
+        assertEquals(0.0, RaidMath.entranceMarkerInwardYaw(0.0, 250.0, 1000.0, 500.0), 1e-9)
+        assertEquals(PI, RaidMath.entranceMarkerInwardYaw(1000.0, 250.0, 1000.0, 500.0), 1e-9)
+        assertEquals(PI / 2, RaidMath.entranceMarkerInwardYaw(500.0, 0.0, 1000.0, 500.0), 1e-9)
+        assertEquals(-PI / 2, RaidMath.entranceMarkerInwardYaw(500.0, 500.0, 1000.0, 500.0), 1e-9)
+        val west = RaidMath.entranceMarkerInwardYaw(0.0, 250.0, 1000.0, 500.0)
+        val front = RaidMath.filamentFrontDirection(west)
+        assertEquals(1.0, front.first, 1e-9)
+        assertEquals(0.0, front.second, 1e-9)
+        val mesh = net.nilgiri.imclient.raid.filament.RaidMeshes.semicircleDisk(2.5f, 24)
+        assertEquals(26, mesh.vertexCount)
+        assertEquals(0f, mesh.positions[0], 0f)
+        assertEquals(0f, mesh.positions[1], 0f)
+        assertEquals(0f, mesh.positions[2], 0f)
+        assertEquals(0f, mesh.positions[3], 1e-5f)
+        assertEquals(-2.5f, mesh.positions[5], 1e-5f)
+        assertEquals(2.5f, mesh.positions[(1 + 12) * 3], 1e-5f)
+        assertEquals(0f, mesh.positions[(1 + 12) * 3 + 2], 1e-5f)
+        assertEquals(0f, mesh.positions[25 * 3], 1e-5f)
+        assertEquals(2.5f, mesh.positions[25 * 3 + 2], 1e-5f)
+        for (v in 0 until mesh.vertexCount) {
+            assertEquals(0f, mesh.normals[v * 3], 0f)
+            assertEquals(1f, mesh.normals[v * 3 + 1], 0f)
+            assertEquals(0f, mesh.normals[v * 3 + 2], 0f)
+            assertTrue(mesh.positions[v * 3] >= -1e-5f)
+        }
+    }
+
+    @Test
     fun hexAndBrickRepeatsKeepWorldTileSizes() {
         assertEquals(6.0, RaidMath.hexFloorWidth, 1e-9)
         assertEquals(6.0 / sqrt(3.0), RaidMath.hexFloorCircumradius, 1e-9)

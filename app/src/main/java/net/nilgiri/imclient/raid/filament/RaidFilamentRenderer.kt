@@ -71,6 +71,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private var wallOpaqueInstances = mutableMapOf<RaidPerimeterWall, MaterialInstance>()
     private var targetRing = 0
     private var aoeRing = 0
+    private var entranceMarker = 0
     private var mapLength = 0.0
     private var mapWidth = 0.0
     private var latest: RaidUiState? = null
@@ -125,8 +126,18 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         aoeRing = addMesh(RaidMeshes.ring(1f, 0.12f), unlitColor.createInstance().also {
             it.setParameter("baseColor", 1f, 0.55f, 0.15f, 0.7f)
         })
+        entranceMarker = addMesh(
+            RaidMeshes.semicircleDisk(RaidMath.entranceMarkerRadius.toFloat(), 24),
+            unlitColor.createInstance().also {
+                it.setParameter(
+                    "baseColor",
+                    1f, 1f, 1f, RaidMath.entranceMarkerOpacity.toFloat(),
+                )
+            },
+        )
         setVisible(targetRing, false)
         setVisible(aoeRing, false)
+        setVisible(entranceMarker, false)
     }
 
     fun attach(surfaceView: SurfaceView) {
@@ -193,6 +204,18 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         } else {
             setVisible(aoeRing, false)
         }
+        val inwardYaw = RaidMath.entranceMarkerInwardYaw(
+            world.startX, world.startZ, world.map.length, world.map.width,
+        )
+        setVisible(entranceMarker, true)
+        setTransform(
+            entranceMarker,
+            translation(
+                world.startX.toFloat(),
+                RaidMath.entranceMarkerY.toFloat(),
+                world.startZ.toFloat(),
+            ) * rotationY((-inwardYaw).toFloat()),
+        )
         updateCamera(state)
     }
 

@@ -84,6 +84,11 @@ object RaidMath {
     const val brickHeight = 1.5
     const val brickTileWorldW = brickWidth
     const val brickTileWorldH = brickHeight * 2
+    /** 5 ft diameter semicircle marking the raid entrance on the floor. */
+    const val entranceMarkerRadius = 2.5
+    const val entranceMarkerY = 0.04
+    const val entranceMarkerOpacity = 0.5
+    const val entranceWallMargin = 0.5
 
     fun clamp(value: Double, lo: Double, hi: Double): Double = min(max(value, lo), hi)
 
@@ -92,6 +97,34 @@ object RaidMath {
 
     fun brickWallRepeat(wallLength: Double, wallHeight: Double): Pair<Double, Double> =
         wallLength / brickTileWorldW to wallHeight / brickTileWorldH
+
+    /**
+     * Heading of the entrance semicircle's bulge. `0` faces `+X`. The flat edge
+     * sits on the wall that [startX]/[startZ] touches so the arc stays inside the room.
+     */
+    fun entranceMarkerInwardYaw(
+        startX: Double,
+        startZ: Double,
+        mapLength: Double,
+        mapWidth: Double,
+        wallMargin: Double = entranceWallMargin,
+    ): Double {
+        if (startX <= wallMargin) return 0.0
+        if (startX >= mapLength - wallMargin) return PI
+        if (startZ <= wallMargin) return PI / 2
+        if (startZ >= mapWidth - wallMargin) return -PI / 2
+        val west = startX
+        val east = mapLength - startX
+        val south = startZ
+        val north = mapWidth - startZ
+        val nearest = min(min(west, east), min(south, north))
+        return when (nearest) {
+            west -> 0.0
+            east -> PI
+            south -> PI / 2
+            else -> -PI / 2
+        }
+    }
 
     fun clampSpawn(
         x: Double,

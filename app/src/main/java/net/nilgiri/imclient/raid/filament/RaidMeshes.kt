@@ -103,6 +103,46 @@ object RaidMeshes {
         return mesh.build()
     }
 
+    /**
+     * Flat semicircle disk in the XZ plane, spanning `[-π/2, +π/2]` around local `+X`.
+     * The diameter lies on local `X = 0` and the arc bulges toward `+X`.
+     * CCW when viewed from `+Y`, with normal `(0, 1, 0)`.
+     */
+    fun semicircleDisk(radius: Float, segments: Int = 24): RaidMesh {
+        val count = max(segments, 1)
+        val vertexCount = count + 2
+        val positions = FloatArray(vertexCount * 3)
+        val normals = FloatArray(vertexCount * 3)
+        val uvs = FloatArray(vertexCount * 2)
+        positions[0] = 0f
+        positions[1] = 0f
+        positions[2] = 0f
+        normals[1] = 1f
+        uvs[0] = 0.5f
+        uvs[1] = 0.5f
+        val from = -PI.toFloat() / 2f
+        val to = PI.toFloat() / 2f
+        for (index in 0..count) {
+            val t = from + (to - from) * index / count
+            val x = radius * cos(t)
+            val z = radius * sin(t)
+            val v = index + 1
+            positions[v * 3] = x
+            positions[v * 3 + 1] = 0f
+            positions[v * 3 + 2] = z
+            normals[v * 3 + 1] = 1f
+            uvs[v * 2] = 0.5f + 0.5f * cos(t)
+            uvs[v * 2 + 1] = 0.5f + 0.5f * sin(t)
+        }
+        val indices = IntArray(count * 3)
+        for (index in 0 until count) {
+            indices[index * 3] = 0
+            indices[index * 3 + 1] = index + 1
+            indices[index * 3 + 2] = index + 2
+        }
+        return RaidMesh(positions, normals, uvs, indices, indices.size, 0)
+    }
+
     fun ring(radius: Float, pipe: Float, segments: Int = 32): RaidMesh {
         val mesh = MeshAccum()
         val tube = 8
