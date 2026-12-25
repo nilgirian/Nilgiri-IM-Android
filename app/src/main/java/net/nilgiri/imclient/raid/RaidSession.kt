@@ -467,7 +467,16 @@ class RaidSession(
         val next = previousWorld.entities.filter { ids.contains(it.id) }.toMutableList()
         for (entity in incoming) {
             val index = next.indexOfFirst { it.id == entity.id }
-            if (index >= 0) next[index] = entity else next += entity
+            if (index >= 0) {
+                val previousEntity = next[index]
+                next[index] = if (entity.keyword.isNullOrBlank() && !previousEntity.keyword.isNullOrBlank()) {
+                    entity.copy(keyword = previousEntity.keyword)
+                } else {
+                    entity
+                }
+            } else {
+                next += entity
+            }
         }
         var world = previousWorld.copy(entities = next)
         if (world.targetedId != null && world.entity(world.targetedId!!) == null) {

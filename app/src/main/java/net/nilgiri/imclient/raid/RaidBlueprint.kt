@@ -171,6 +171,7 @@ object RaidCatalog {
         val hp: Double,
         val modelId: String,
         val boss: Boolean,
+        val keyword: String,
     )
 
     fun item(vnum: Int): ItemInfo = when (vnum) {
@@ -180,12 +181,28 @@ object RaidCatalog {
     }
 
     fun mob(vnum: Int, boss: Boolean): MobInfo = when (vnum) {
-        3062 -> MobInfo("fido", radius = 3.0, height = 5.0, hp = 40.0, modelId = "npc_fido", boss = false)
-        16004 -> MobInfo("spider", radius = 6.0, height = 10.0, hp = 500.0, modelId = "boss_spider", boss = true)
+        3062 -> MobInfo(
+            "the beastly fido",
+            radius = 3.0,
+            height = 5.0,
+            hp = 40.0,
+            modelId = "npc_fido",
+            boss = false,
+            keyword = "fido",
+        )
+        16004 -> MobInfo(
+            "the giant spider",
+            radius = 6.0,
+            height = 10.0,
+            hp = 500.0,
+            modelId = "boss_spider",
+            boss = true,
+            keyword = "spider",
+        )
         else -> if (boss) {
-            MobInfo("boss", RaidMath.bossMinRadius, RaidMath.bossDefaultHeight, 200.0, "boss_generic", true)
+            MobInfo("boss", RaidMath.bossMinRadius, RaidMath.bossDefaultHeight, 200.0, "boss_generic", true, "boss")
         } else {
-            MobInfo("mob", RaidMath.npcDefaultRadius, RaidMath.npcDefaultHeight, 40.0, "npc_generic", false)
+            MobInfo("mob", RaidMath.npcDefaultRadius, RaidMath.npcDefaultHeight, 40.0, "npc_generic", false, "mob")
         }
     }
 }

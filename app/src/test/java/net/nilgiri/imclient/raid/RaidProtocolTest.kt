@@ -67,7 +67,8 @@ class RaidProtocolTest {
             {
               "id": "mob-16004",
               "kind": "mob",
-              "label": "spider",
+              "label": "the giant spider",
+              "keyword": "spider",
               "x": 994.0,
               "y": 0.0,
               "z": 250.0,
@@ -89,8 +90,15 @@ class RaidProtocolTest {
         assertEquals(1202, inbound.message.roomId)
         assertEquals(50.0, inbound.message.map.heightCap, 0.0)
         assertEquals(2, inbound.message.entities.size)
-        assertEquals("spider", inbound.message.entities[1].label)
+        assertEquals("the giant spider", inbound.message.entities[1].label)
+        assertEquals("spider", inbound.message.entities[1].keyword)
+        assertEquals("spider", inbound.message.entities[1].asEntity().commandKeyword)
         assertEquals(6.0, inbound.message.entities[1].asEntity().radius, 0.0)
+        val unlabeled = RaidWire.json.decodeFromString<RaidEntityDTO>(
+            """{"id":"mob-1","kind":"mob","label":"the beastly fido","x":0,"z":0,"radius":3}""",
+        )
+        assertEquals(null, unlabeled.keyword)
+        assertEquals("fido", unlabeled.asEntity().commandKeyword)
     }
 
     @Test

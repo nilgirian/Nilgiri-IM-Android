@@ -113,7 +113,7 @@ fun RaidScreen(
     }
     LaunchedEffect(state) { filamentView?.apply(state) }
 
-    val targetName = state.world.targetedId?.let { state.world.entity(it)?.label }
+    val targetName = state.world.targetedId?.let { state.world.entity(it)?.commandKeyword }
     val playerFacing = state.world.selfPlayer?.facing ?: 0.0
     val orbitYaw = if (state.cameraMode == RaidCameraMode.firstPerson) state.firstPersonCamera.yaw else state.thirdPersonCamera.yaw
     val lookYaw = RaidMath.lockedCameraLookYaw(playerFacing, orbitYaw)

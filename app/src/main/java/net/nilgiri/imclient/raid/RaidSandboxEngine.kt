@@ -519,7 +519,7 @@ class RaidSandboxEngine(playerName: String) {
             world.targetedId?.let { world.entity(it) }
         } else {
             world.entities.firstOrNull {
-                it.kind == RaidEntityKind.mob && !it.isDead && it.label.lowercase() == name
+                it.kind == RaidEntityKind.mob && !it.isDead && it.matchesCommandName(name)
             }
         }
         if (mob == null || mob.kind != RaidEntityKind.mob) {
@@ -537,7 +537,7 @@ class RaidSandboxEngine(playerName: String) {
 
     private fun lookAround(player: RaidEntity, rest: String) {
         if (rest.isNotEmpty()) {
-            val entity = world.entities.firstOrNull { it.label.lowercase() == rest }
+            val entity = world.entities.firstOrNull { it.matchesCommandName(rest) }
             if (entity != null) append("You look at ${entity.label}.") else append("You do not see $rest.")
             return
         }
@@ -733,6 +733,7 @@ class RaidSandboxEngine(playerName: String) {
             animState = RaidAnimState.death,
             flags = emptyList(),
             vnum = mob.vnum,
+            keyword = mob.keyword,
         )
         world = world.remove(mob.id).replace(corpse)
         if (mob.isBoss) append("The boss is down. You may leave.")

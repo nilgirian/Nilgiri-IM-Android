@@ -623,6 +623,54 @@ object RaidMath {
         return angle
     }
 
+    /**
+     * Wrap a nameplate string into lines of at most [maxLineLength] characters.
+     * Breaks at word boundaries when possible, and hard-breaks any single token
+     * longer than [maxLineLength] after every [maxLineLength]th character.
+     */
+    fun wrapNameplate(text: String, maxLineLength: Int = 12): List<String> {
+        val limit = max(maxLineLength, 1)
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return listOf("")
+        val words = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val lines = mutableListOf<String>()
+        val current = StringBuilder()
+
+        fun flush() {
+            if (current.isNotEmpty()) {
+                lines += current.toString()
+                current.clear()
+            }
+        }
+
+        fun appendToken(token: String) {
+            if (token.length > limit) {
+                flush()
+                var remaining = token
+                while (remaining.length > limit) {
+                    lines += remaining.take(limit)
+                    remaining = remaining.drop(limit)
+                }
+                if (remaining.isNotEmpty()) current.append(remaining)
+                return
+            }
+            if (current.isEmpty()) {
+                current.append(token)
+                return
+            }
+            if (current.length + 1 + token.length <= limit) {
+                current.append(' ').append(token)
+            } else {
+                flush()
+                current.append(token)
+            }
+        }
+
+        for (word in words) appendToken(word)
+        flush()
+        return lines.ifEmpty { listOf("") }
+    }
+
     fun isFacing(
         fromX: Double,
         fromZ: Double,

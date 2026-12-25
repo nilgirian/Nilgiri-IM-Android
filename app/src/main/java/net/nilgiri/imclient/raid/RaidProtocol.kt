@@ -39,6 +39,7 @@ data class RaidEntityDTO(
     val mv: Double? = null,
     @SerialName("max_mv") val maxMv: Double? = null,
     val vnum: Int? = null,
+    val keyword: String? = null,
 ) {
     fun asEntity(): RaidEntity = RaidEntity(
         id = id,
@@ -60,6 +61,7 @@ data class RaidEntityDTO(
         mv = mv,
         maxMv = maxMv,
         vnum = vnum,
+        keyword = keyword,
     )
 
     companion object {
@@ -83,6 +85,7 @@ data class RaidEntityDTO(
             mv = entity.mv,
             maxMv = entity.maxMv,
             vnum = entity.vnum,
+            keyword = entity.keyword,
         )
     }
 }

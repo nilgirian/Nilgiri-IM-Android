@@ -13,6 +13,20 @@ import kotlin.math.sqrt
 
 class RaidMathTest {
     @Test
+    fun wrapNameplateBreaksNpcShortDescriptionsEveryTwelveCharacters() {
+        assertEquals(listOf("the beastly", "fido"), RaidMath.wrapNameplate("the beastly fido"))
+        assertEquals(listOf("the giant", "spider"), RaidMath.wrapNameplate("the giant spider"))
+        assertEquals(listOf("fido"), RaidMath.wrapNameplate("fido"))
+        assertEquals(listOf("twelve chars"), RaidMath.wrapNameplate("twelve chars"))
+        val longWord = "abcdefghijklmnopqrstuvwxy"
+        assertEquals(25, longWord.length)
+        val broken = RaidMath.wrapNameplate(longWord)
+        assertEquals(listOf(12, 12, 1), broken.map { it.length })
+        assertEquals(listOf("abcdefghijkl", "mnopqrstuvwx", "y"), broken)
+        assertEquals(listOf("the beastly", "fido"), RaidMath.wrapNameplate("  the   beastly   fido  "))
+    }
+
+    @Test
     fun defaultThirdPersonHeightIsAbout100Feet() {
         assertEquals(PI / 4, RaidMath.defaultOrbitPitch, 1e-9)
         assertEquals(97.0 / sin(PI / 4), RaidMath.defaultThirdPersonRadius, 1e-9)

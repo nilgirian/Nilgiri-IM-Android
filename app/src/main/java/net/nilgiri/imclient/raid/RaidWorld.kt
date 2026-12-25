@@ -36,7 +36,17 @@ data class RaidEntity(
     val mv: Double? = null,
     val maxMv: Double? = null,
     val vnum: Int? = null,
+    val keyword: String? = null,
 ) {
+    /** Hot-button / command token: explicit [keyword], else the last word of [label]. */
+    val commandKeyword: String
+        get() {
+            val explicit = keyword?.trim().orEmpty()
+            if (explicit.isNotEmpty()) return explicit
+            val last = label.trim().split(Regex("\\s+")).lastOrNull().orEmpty()
+            return last.ifEmpty { label }
+        }
+
     val isPetrified: Boolean get() = flags.contains(RaidFlag.petrified)
     val isDead: Boolean get() = flags.contains(RaidFlag.dead)
     val isStunned: Boolean get() = flags.contains(RaidFlag.stunned)
@@ -53,6 +63,12 @@ data class RaidEntity(
     val isPlayerCorpse: Boolean
         get() = kind == RaidEntityKind.corpse && (id.startsWith("corpse-player") || modelId.contains("player"))
     val movementLocked: Boolean get() = isPetrified || isDead || isStunned
+
+    fun matchesCommandName(name: String): Boolean {
+        val needle = name.trim().lowercase()
+        if (needle.isEmpty()) return false
+        return label.lowercase() == needle || commandKeyword.lowercase() == needle
+    }
 
     fun withFlag(flag: String, enabled: Boolean): RaidEntity {
         val next = flags.toMutableList()
@@ -256,6 +272,7 @@ data class RaidWorld(
                 hp = info.hp,
                 maxHp = info.hp,
                 vnum = spawn.vnum,
+                keyword = info.keyword,
             )
         }
 

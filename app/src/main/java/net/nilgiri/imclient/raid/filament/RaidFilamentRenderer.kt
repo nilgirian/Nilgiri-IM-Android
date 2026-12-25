@@ -413,10 +413,16 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         setVisible(visual.body, !hideSelf)
 
         val flashing = world.isAttackFlashing(entity.id, now)
-        val labelKey = if (flashing) "flash:${entity.label}" else entity.label
+        val wrapNpc = wrapsNpcNameplate(entity)
+        val lineCount = if (wrapNpc) max(RaidMath.wrapNameplate(entity.label).size, 1) else 1
+        val labelKey = buildString {
+            if (flashing) append("flash:")
+            if (wrapNpc) append("wrap:")
+            append(entity.label)
+        }
         if (visual.labelKey != labelKey) {
             val cached = labelCache.getOrPut(labelKey) {
-                val bitmap = RaidTextures.nameplate(entity.label, flashing)
+                val bitmap = RaidTextures.nameplate(entity.label, flashing, wrapNpc)
                 uploadBitmap(bitmap, mipmaps = false) to (bitmap.width.toFloat() / max(bitmap.height, 1))
             }
             visual.labelInstance.setParameter("albedo", cached.first, clampSampler)
@@ -424,15 +430,16 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             visual.labelAspect = aspect
             visual.labelKey = labelKey
         }
+        val labelWorldHeight = LABEL_WORLD_HEIGHT * lineCount
         val labelY = if (fallen) {
-            (entity.radius * 2).toFloat() + LABEL_CLEARANCE + LABEL_WORLD_HEIGHT / 2f
+            (entity.radius * 2).toFloat() + LABEL_CLEARANCE + labelWorldHeight / 2f
         } else {
-            entity.height.toFloat() + LABEL_CLEARANCE + LABEL_WORLD_HEIGHT / 2f
+            entity.height.toFloat() + LABEL_CLEARANCE + labelWorldHeight / 2f
         }
         val labelWorld = translation(entity.x.toFloat(), entity.y.toFloat() + labelY, entity.z.toFloat())
         setTransform(
             visual.label,
-            labelWorld * billboardMatrix() * scaleMatrix(LABEL_WORLD_HEIGHT * visual.labelAspect, LABEL_WORLD_HEIGHT, 1f),
+            labelWorld * billboardMatrix() * scaleMatrix(labelWorldHeight * visual.labelAspect, labelWorldHeight, 1f),
         )
         setVisible(visual.label, !hideSelf)
     }
@@ -444,6 +451,10 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             RaidMeshes.quarteredCone(entity.radius.toFloat(), entity.height.toFloat())
         else -> RaidMeshes.box((entity.radius * 2).toFloat(), entity.height.toFloat(), (entity.radius * 2).toFloat())
     }
+
+    private fun wrapsNpcNameplate(entity: RaidEntity): Boolean =
+        entity.kind == RaidEntityKind.mob ||
+            (entity.kind == RaidEntityKind.corpse && !entity.isPlayerCorpse)
 
     private fun meshKey(entity: RaidEntity): String {
         val shape = when {
