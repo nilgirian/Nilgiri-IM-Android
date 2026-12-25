@@ -143,6 +143,53 @@ class RaidSandboxEngineTest {
         assertTrue(engine.isEnded)
     }
 
+    @Test
+    fun leaveSucceedsWhenTouchingInnerEntranceSemicircle() {
+        val engine = RaidSandboxEngine("Nilgirian")
+        val player = engine.world.selfPlayer!!
+        val startX = engine.world.startX
+        val startZ = engine.world.startZ
+        engine.world = engine.world.replace(
+            player.copy(x = startX + RaidMath.entranceInnerRadius + player.radius, z = startZ),
+        )
+        assertTrue(
+            RaidMath.isTouchingEntrance(
+                engine.world.selfPlayer!!.x,
+                engine.world.selfPlayer!!.z,
+                engine.world.selfPlayer!!.radius,
+                startX,
+                startZ,
+            ),
+        )
+        engine.command("leave", now = 2.0)
+        assertTrue(engine.isEnded)
+        assertEquals("You leave the raid.", engine.log.last())
+    }
+
+    @Test
+    fun leaveRejectedWhenOutsideInnerEntranceSemicircle() {
+        val engine = RaidSandboxEngine("Nilgirian")
+        val player = engine.world.selfPlayer!!
+        engine.world = engine.world.replace(
+            player.copy(
+                x = engine.world.startX + RaidMath.entranceInnerRadius + player.radius + 0.05,
+                z = engine.world.startZ,
+            ),
+        )
+        assertFalse(
+            RaidMath.isTouchingEntrance(
+                engine.world.selfPlayer!!.x,
+                engine.world.selfPlayer!!.z,
+                engine.world.selfPlayer!!.radius,
+                engine.world.startX,
+                engine.world.startZ,
+            ),
+        )
+        engine.command("leave", now = 2.0)
+        assertFalse(engine.isEnded)
+        assertEquals("Move to the raid entrance to leave.", engine.log.last())
+    }
+
     private fun placeNextToFido(engine: RaidSandboxEngine) {
         val fido = engine.world.entity("mob-3062")!!
         val player = engine.world.selfPlayer!!

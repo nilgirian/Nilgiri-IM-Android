@@ -23,7 +23,7 @@ class RaidSandboxEngine(playerName: String) {
 
     init {
         append("Room 1202 sandbox. Walk with the D-pad. Tap a mob to target.")
-        append("Coin is gettable. Fountain drinks within 3 ft. Leave at START.")
+        append("Coin is gettable. Fountain drinks within 3 ft. Leave at the raid entrance.")
     }
 
     fun setMove(dx: Double, dz: Double) {
@@ -426,14 +426,16 @@ class RaidSandboxEngine(playerName: String) {
     }
 
     private fun leave(player: RaidEntity) {
-        val atStart = RaidMath.radiusTouchesStart(player.x, player.z, player.radius, world.startX, world.startZ)
-        if (player.isDead || !world.bossAlive || atStart) {
+        val atEntrance = RaidMath.isTouchingEntrance(
+            player.x, player.z, player.radius, world.startX, world.startZ,
+        )
+        if (player.isDead || !world.bossAlive || atEntrance) {
             isEnded = true
             append("You leave the raid.")
             onLeave?.invoke()
             return
         }
-        append("You can leave at START, after the boss falls, or if you die.")
+        append("Move to the raid entrance to leave.")
     }
 
     private fun runCommand(text: String, player: RaidEntity, now: Double) {

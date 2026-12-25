@@ -10,6 +10,7 @@ import net.nilgiri.imclient.raid.RaidMath
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -74,6 +75,31 @@ object RaidTextures {
                 )
             }
         }
+        return bitmap
+    }
+
+    /**
+     * Radial white gradient for the 20 ft entrance semicircle.
+     * UV `(0.5, 0.5)` is START; a UV radius of 1 is [RaidMath.entranceOuterRadius].
+     * Inner 5 ft is 50% opaque; beyond that alpha fades linearly to 10% at 20 ft.
+     */
+    fun entranceMarker(pixelSize: Int = 512): Bitmap {
+        val size = max(pixelSize, 2)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(size * size)
+        val outer = RaidMath.entranceOuterRadius
+        for (y in 0 until size) {
+            val v = (y + 0.5) / size
+            val nz = (v - 0.5) * 2.0
+            for (x in 0 until size) {
+                val u = (x + 0.5) / size
+                val nx = (u - 0.5) * 2.0
+                val distance = hypot(nx, nz) * outer
+                val alpha = (RaidMath.entranceMarkerAlpha(distance) * 255.0).roundToInt().coerceIn(0, 255)
+                pixels[y * size + x] = Color.argb(alpha, 255, 255, 255)
+            }
+        }
+        bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
         return bitmap
     }
 

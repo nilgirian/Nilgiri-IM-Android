@@ -84,10 +84,13 @@ object RaidMath {
     const val brickHeight = 1.5
     const val brickTileWorldW = brickWidth
     const val brickTileWorldH = brickHeight * 2
-    /** 5 ft diameter semicircle marking the raid entrance on the floor. */
-    const val entranceMarkerRadius = 2.5
+    /** Inner 5 ft-radius semicircle: solid 50% white, and the `leave` touch zone. */
+    const val entranceInnerRadius = 5.0
+    /** Outer 20 ft-radius semicircle concentric with [entranceInnerRadius]. */
+    const val entranceOuterRadius = 20.0
     const val entranceMarkerY = 0.04
-    const val entranceMarkerOpacity = 0.5
+    const val entranceInnerOpacity = 0.50
+    const val entranceOuterOpacity = 0.10
     const val entranceWallMargin = 0.5
 
     fun clamp(value: Double, lo: Double, hi: Double): Double = min(max(value, lo), hi)
@@ -125,6 +128,30 @@ object RaidMath {
             else -> -PI / 2
         }
     }
+
+    /**
+     * White entrance-beacon opacity at [distance] feet from START.
+     * Solid 50% through the inner 5 ft, then a linear fade to 10% at 20 ft,
+     * and fully transparent beyond the outer semicircle.
+     */
+    fun entranceMarkerAlpha(distance: Double): Double {
+        if (distance <= entranceInnerRadius) return entranceInnerOpacity
+        if (distance > entranceOuterRadius) return 0.0
+        val t = (distance - entranceInnerRadius) / (entranceOuterRadius - entranceInnerRadius)
+        return entranceInnerOpacity + t * (entranceOuterOpacity - entranceInnerOpacity)
+    }
+
+    /**
+     * True when the player's circle overlaps the inner 5 ft entrance semicircle:
+     * `distance(player, START) <= 5.0 + playerRadius`.
+     */
+    fun isTouchingEntrance(
+        playerX: Double,
+        playerZ: Double,
+        playerRadius: Double,
+        startX: Double,
+        startZ: Double,
+    ): Boolean = distance(playerX, playerZ, startX, startZ) <= entranceInnerRadius + playerRadius
 
     fun clampSpawn(
         x: Double,
@@ -332,14 +359,6 @@ object RaidMath {
         length: Double,
         width: Double,
     ): Pair<Double, Double> = clampSpawn(x + dx, z + dz, radius, length, width)
-
-    fun radiusTouchesStart(
-        px: Double,
-        pz: Double,
-        radius: Double,
-        startX: Double,
-        startZ: Double,
-    ): Boolean = distance(px, pz, startX, startZ) <= radius + 1e-9
 
     fun facing(dx: Double, dz: Double): Double = atan2(dz, dx)
 

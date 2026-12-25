@@ -69,7 +69,8 @@ class RaidMathTest {
 
     @Test
     fun entranceSemicircleArchesInwardFromEachWall() {
-        assertEquals(2.5, RaidMath.entranceMarkerRadius, 1e-9)
+        assertEquals(5.0, RaidMath.entranceInnerRadius, 1e-9)
+        assertEquals(20.0, RaidMath.entranceOuterRadius, 1e-9)
         assertEquals(0.0, RaidMath.entranceMarkerInwardYaw(0.0, 250.0, 1000.0, 500.0), 1e-9)
         assertEquals(PI, RaidMath.entranceMarkerInwardYaw(1000.0, 250.0, 1000.0, 500.0), 1e-9)
         assertEquals(PI / 2, RaidMath.entranceMarkerInwardYaw(500.0, 0.0, 1000.0, 500.0), 1e-9)
@@ -78,23 +79,51 @@ class RaidMathTest {
         val front = RaidMath.filamentFrontDirection(west)
         assertEquals(1.0, front.first, 1e-9)
         assertEquals(0.0, front.second, 1e-9)
-        val mesh = net.nilgiri.imclient.raid.filament.RaidMeshes.semicircleDisk(2.5f, 24)
-        assertEquals(26, mesh.vertexCount)
+        val mesh = net.nilgiri.imclient.raid.filament.RaidMeshes.semicircleDisk(20f, 48)
+        assertEquals(50, mesh.vertexCount)
         assertEquals(0f, mesh.positions[0], 0f)
         assertEquals(0f, mesh.positions[1], 0f)
         assertEquals(0f, mesh.positions[2], 0f)
+        assertEquals(0.5f, mesh.uvs[0], 0f)
+        assertEquals(0.5f, mesh.uvs[1], 0f)
         assertEquals(0f, mesh.positions[3], 1e-5f)
-        assertEquals(-2.5f, mesh.positions[5], 1e-5f)
-        assertEquals(2.5f, mesh.positions[(1 + 12) * 3], 1e-5f)
-        assertEquals(0f, mesh.positions[(1 + 12) * 3 + 2], 1e-5f)
-        assertEquals(0f, mesh.positions[25 * 3], 1e-5f)
-        assertEquals(2.5f, mesh.positions[25 * 3 + 2], 1e-5f)
+        assertEquals(-20f, mesh.positions[5], 1e-5f)
+        assertEquals(20f, mesh.positions[(1 + 24) * 3], 1e-5f)
+        assertEquals(0f, mesh.positions[(1 + 24) * 3 + 2], 1e-5f)
+        assertEquals(1f, mesh.uvs[(1 + 24) * 2], 1e-5f)
+        assertEquals(0.5f, mesh.uvs[(1 + 24) * 2 + 1], 1e-5f)
+        assertEquals(0f, mesh.positions[49 * 3], 1e-5f)
+        assertEquals(20f, mesh.positions[49 * 3 + 2], 1e-5f)
         for (v in 0 until mesh.vertexCount) {
             assertEquals(0f, mesh.normals[v * 3], 0f)
             assertEquals(1f, mesh.normals[v * 3 + 1], 0f)
             assertEquals(0f, mesh.normals[v * 3 + 2], 0f)
             assertTrue(mesh.positions[v * 3] >= -1e-5f)
+            val x = mesh.positions[v * 3]
+            val z = mesh.positions[v * 3 + 2]
+            assertEquals(0.5f + 0.5f * (x / 20f), mesh.uvs[v * 2], 1e-5f)
+            assertEquals(0.5f + 0.5f * (z / 20f), mesh.uvs[v * 2 + 1], 1e-5f)
         }
+    }
+
+    @Test
+    fun entranceMarkerAlphaFadesFromInnerToOuterRadius() {
+        assertEquals(0.50, RaidMath.entranceMarkerAlpha(0.0), 1e-9)
+        assertEquals(0.50, RaidMath.entranceMarkerAlpha(2.5), 1e-9)
+        assertEquals(0.50, RaidMath.entranceMarkerAlpha(5.0), 1e-9)
+        assertEquals(0.30, RaidMath.entranceMarkerAlpha(12.5), 1e-9)
+        assertEquals(0.10, RaidMath.entranceMarkerAlpha(20.0), 1e-9)
+        assertEquals(0.0, RaidMath.entranceMarkerAlpha(20.01), 1e-9)
+        assertEquals(0.0, RaidMath.entranceMarkerAlpha(25.0), 1e-9)
+    }
+
+    @Test
+    fun touchingInnerEntranceSemicircleAllowsLeave() {
+        val radius = RaidMath.playerRadius
+        assertTrue(RaidMath.isTouchingEntrance(2.0, 250.0, radius, 0.0, 250.0))
+        assertTrue(RaidMath.isTouchingEntrance(7.0, 250.0, radius, 0.0, 250.0))
+        assertFalse(RaidMath.isTouchingEntrance(7.01, 250.0, radius, 0.0, 250.0))
+        assertFalse(RaidMath.isTouchingEntrance(20.0, 250.0, radius, 0.0, 250.0))
     }
 
     @Test

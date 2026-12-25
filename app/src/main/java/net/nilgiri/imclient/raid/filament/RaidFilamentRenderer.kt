@@ -60,6 +60,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     private var hexTexture: Texture? = null
     private var brickTexture: Texture? = null
+    private var entranceTexture: Texture? = null
     private val sampler: TextureSampler
     private val clampSampler: TextureSampler
 
@@ -119,6 +120,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         loadMaterials()
         hexTexture = uploadBitmap(RaidTextures.hexFloor(), mipmaps = true)
         brickTexture = uploadBitmap(RaidTextures.brickWall(), mipmaps = true)
+        entranceTexture = uploadBitmap(RaidTextures.entranceMarker(), mipmaps = false)
         addLights()
         targetRing = addMesh(RaidMeshes.ring(1f, 0.08f), unlitColor.createInstance().also {
             it.setParameter("baseColor", 1f, 0.92f, 0.2f, 0.9f)
@@ -127,12 +129,9 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             it.setParameter("baseColor", 1f, 0.55f, 0.15f, 0.7f)
         })
         entranceMarker = addMesh(
-            RaidMeshes.semicircleDisk(RaidMath.entranceMarkerRadius.toFloat(), 24),
-            unlitColor.createInstance().also {
-                it.setParameter(
-                    "baseColor",
-                    1f, 1f, 1f, RaidMath.entranceMarkerOpacity.toFloat(),
-                )
+            RaidMeshes.semicircleDisk(RaidMath.entranceOuterRadius.toFloat(), segments = 48),
+            unlitBillboard.createInstance().also { instance ->
+                entranceTexture?.let { instance.setParameter("albedo", it, clampSampler) }
             },
         )
         setVisible(targetRing, false)
@@ -257,6 +256,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         gpuMeshes.clear()
         hexTexture?.let { engine.destroyTexture(it) }
         brickTexture?.let { engine.destroyTexture(it) }
+        entranceTexture?.let { engine.destroyTexture(it) }
         labelCache.values.forEach { engine.destroyTexture(it.first) }
         if (::litColor.isInitialized) engine.destroyMaterial(litColor)
         if (::litTexture.isInitialized) engine.destroyMaterial(litTexture)

@@ -107,6 +107,7 @@ object RaidMeshes {
      * Flat semicircle disk in the XZ plane, spanning `[-π/2, +π/2]` around local `+X`.
      * The diameter lies on local `X = 0` and the arc bulges toward `+X`.
      * CCW when viewed from `+Y`, with normal `(0, 1, 0)`.
+     * UVs map local `(x, z)` to the unit square so radial distance is `r / radius`.
      */
     fun semicircleDisk(radius: Float, segments: Int = 24): RaidMesh {
         val count = max(segments, 1)
@@ -114,6 +115,7 @@ object RaidMeshes {
         val positions = FloatArray(vertexCount * 3)
         val normals = FloatArray(vertexCount * 3)
         val uvs = FloatArray(vertexCount * 2)
+        val uvScale = if (radius > 1e-6f) 0.5f / radius else 0f
         positions[0] = 0f
         positions[1] = 0f
         positions[2] = 0f
@@ -131,8 +133,8 @@ object RaidMeshes {
             positions[v * 3 + 1] = 0f
             positions[v * 3 + 2] = z
             normals[v * 3 + 1] = 1f
-            uvs[v * 2] = 0.5f + 0.5f * cos(t)
-            uvs[v * 2 + 1] = 0.5f + 0.5f * sin(t)
+            uvs[v * 2] = 0.5f + x * uvScale
+            uvs[v * 2 + 1] = 0.5f + z * uvScale
         }
         val indices = IntArray(count * 3)
         for (index in 0 until count) {
