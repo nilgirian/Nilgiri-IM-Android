@@ -103,13 +103,17 @@ object RaidTextures {
         return bitmap
     }
 
-    fun nameplate(text: String, flashing: Boolean, wrapLabel: Boolean = false): Bitmap {
+    fun nameplate(text: String, flashing: Boolean, wrapLabel: Boolean = false, shadowOnly: Boolean = false): Bitmap {
         val lines = if (wrapLabel) {
             RaidMath.wrapNameplate(text).map { it.ifEmpty { " " } }
         } else {
             listOf(text.ifEmpty { " " })
         }
-        val fill = if (flashing) Color.rgb(255, 122, 122) else Color.WHITE
+        val fill = when {
+            shadowOnly -> Color.BLACK
+            flashing -> Color.rgb(255, 122, 122)
+            else -> Color.WHITE
+        }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
             textSize = 72f
@@ -129,7 +133,6 @@ object RaidTextures {
         val x = if (wrapLabel) padding + width / 2f else padding
         for ((index, line) in lines.withIndex()) {
             val y = padding - fm.ascent + index * textHeight
-            canvas.drawText(line, x + shadowOffset, y + shadowOffset, shadow)
             canvas.drawText(line, x, y, paint)
         }
         return bitmap

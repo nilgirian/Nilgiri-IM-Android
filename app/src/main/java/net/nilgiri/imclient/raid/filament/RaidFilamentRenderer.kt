@@ -84,6 +84,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private var mapWidth = 0.0
     private var latest: RaidUiState? = null
     private val labelCache = mutableMapOf<String, Pair<Texture, Float>>()
+    private val labelShadowCache = mutableMapOf<String, Texture>()
     private val retainedBuffers = mutableListOf<ByteBuffer>()
     private lateinit var characters: RaidCharacterLibrary
     private var lastFrameNanos = 0L
@@ -94,6 +95,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         /** World height of a nameplate after scaling the unit 1×1 billboard quad. */
         const val LABEL_WORLD_HEIGHT = 3.8f / 4f
         const val LABEL_CLEARANCE = 0.45f
+        /** Nameplate drop shadow stays about this many screen pixels down and right. */
+        const val NAMEPLATE_SHADOW_PIXELS = 2f
         /** Temporary sandbox-only toggle: draw the old cylinder/cone beside each character to compare heights. */
         const val SHOW_SANDBOX_HEIGHT_REFERENCE = false
         private const val SANDBOX_HEIGHT_REF_GAP = 1.75f
@@ -233,6 +236,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             ) * rotationY((-inwardYaw).toFloat()),
         )
         updateCamera(state)
+        updateNameplateShadows(state)
     }
 
     fun tap(x: Float, y: Float) {
@@ -286,6 +290,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         brickTexture?.let { engine.destroyTexture(it) }
         entranceTexture?.let { engine.destroyTexture(it) }
         labelCache.values.forEach { engine.destroyTexture(it.first) }
+        labelShadowCache.values.forEach { engine.destroyTexture(it) }
         if (::litColor.isInitialized) engine.destroyMaterial(litColor)
         if (::litTexture.isInitialized) engine.destroyMaterial(litTexture)
         if (::litTextureFade.isInitialized) engine.destroyMaterial(litTextureFade)
@@ -401,7 +406,9 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val renderable = addMesh(mesh, bodyInstance, if (mesh.frontIndexCount > 0) frontInstance else null)
         val labelInstance = unlitBillboard.createInstance()
         val label = addMesh(RaidMeshes.billboard(1f, 1f), labelInstance)
-        return EntityVisual(entity.id, renderable, label, bodyInstance, frontInstance, labelInstance, meshKey(entity), "")
+        val shadowInstance = unlitBillboard.createInstance()
+        val shadow = addMesh(RaidMeshes.billboard(1f, 1f), shadowInstance)
+        return EntityVisual(id = entity.id, body = renderable, label = label, bodyInstance = bodyInstance, frontInstance = frontInstance, labelInstance = labelInstance, meshKey = meshKey(entity), labelKey = "", shadow = shadow, shadowInstance = shadowInstance)
     }
 
     private fun updateEntity(
@@ -480,6 +487,11 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             val aspect = cached.second
             visual.labelAspect = aspect
             visual.labelKey = labelKey
+            val shadowKey = (if (wrapLabel) "wrap:" else "") + entity.label
+            val shadowTexture = labelShadowCache.getOrPut(shadowKey) {
+                uploadBitmap(RaidTextures.nameplate(entity.label, flashing = false, wrapLabel = wrapLabel, shadowOnly = true), mipmaps = false)
+            }
+            visual.shadowInstance.setParameter("albedo", shadowTexture, clampSampler)
         }
         val labelWorldHeight = LABEL_WORLD_HEIGHT * lineCount
         val labelY = if (fallen) {
@@ -494,6 +506,12 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             labelWorld * billboardMatrix() * scaleMatrix(labelWorldHeight * visual.labelAspect, labelWorldHeight, 1f),
         )
         setVisible(visual.label, !hideSelf)
+        visual.labelX = entity.x.toFloat()
+        visual.labelY = entity.y.toFloat() + labelY
+        visual.labelZ = entity.z.toFloat()
+        visual.labelWorldHeight = labelWorldHeight
+        visual.labelVisible = !hideSelf
+        setVisible(visual.shadow, !hideSelf)
     }
 
     private fun meshFor(entity: RaidEntity): RaidMesh = when {
@@ -810,6 +828,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private fun destroyVisual(visual: EntityVisual) {
         scene.removeEntity(visual.body)
         scene.removeEntity(visual.label)
+        if (visual.shadow != 0) scene.removeEntity(visual.shadow)
         if (visual.wedge != 0) scene.removeEntity(visual.wedge)
         visual.character?.let { characters.removeFromScene(scene, it) }
         visual.character = null
@@ -949,6 +968,43 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         setTransform(character.root, visual.characterRoot * local)
     }
 
+    /** Place each nameplate shadow about 2 screen pixels down and right of its text. */
+    private fun updateNameplateShadows(state: RaidUiState) {
+        if (viewportWidth <= 1) return
+        val cam = lastCameraTransform
+        val camX = cam[12]
+        val camY = cam[13]
+        val camZ = cam[14]
+        val rightX = cam[0]; val rightY = cam[1]; val rightZ = cam[2]
+        val upX = cam[4]; val upY = cam[5]; val upZ = cam[6]
+        val fwdX = -cam[8]; val fwdY = -cam[9]; val fwdZ = -cam[10]
+        val fov = if (state.cameraMode == RaidCameraMode.firstPerson) {
+            RaidMath.firstPersonHorizontalFOV(state.firstPersonCamera.zoom)
+        } else {
+            RaidMath.defaultThirdPersonHorizontalFOV
+        }
+        val tanHalf = kotlin.math.tan(Math.toRadians(fov / 2.0)).toFloat()
+        val billboard = billboardMatrix()
+        for (visual in entities.values) {
+            if (visual.shadow == 0 || !visual.labelVisible) continue
+            val dx = visual.labelX - camX
+            val dy = visual.labelY - camY
+            val dz = visual.labelZ - camZ
+            val depth = dx * fwdX + dy * fwdY + dz * fwdZ
+            if (depth <= 0.01f) continue
+            val worldPerPixel = 2f * depth * tanHalf / viewportWidth.toFloat()
+            val offset = NAMEPLATE_SHADOW_PIXELS * worldPerPixel
+            val sx = visual.labelX + rightX * offset - upX * offset + fwdX * offset * 0.05f
+            val sy = visual.labelY + rightY * offset - upY * offset + fwdY * offset * 0.05f
+            val sz = visual.labelZ + rightZ * offset - upZ * offset + fwdZ * offset * 0.05f
+            val labelWorldHeight = visual.labelWorldHeight
+            setTransform(
+                visual.shadow,
+                translation(sx, sy, sz) * billboard * scaleMatrix(labelWorldHeight * visual.labelAspect, labelWorldHeight, 1f),
+            )
+        }
+    }
+
     private fun billboardMatrix(): FloatArray = RaidMath.makeBillboardMatrix(lastCameraTransform)
 
     private data class Ray(val ox: Float, val oy: Float, val oz: Float, val dx: Float, val dy: Float, val dz: Float)
@@ -1041,12 +1097,19 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val id: String,
         var body: Int,
         val label: Int,
+        val shadow: Int = 0,
+        val shadowInstance: MaterialInstance,
         val bodyInstance: MaterialInstance,
         val frontInstance: MaterialInstance,
         val labelInstance: MaterialInstance,
         var meshKey: String,
         var labelKey: String,
         var labelAspect: Float = 1f,
+        var labelX: Float = 0f,
+        var labelY: Float = 0f,
+        var labelZ: Float = 0f,
+        var labelWorldHeight: Float = 0f,
+        var labelVisible: Boolean = false,
         var character: RaidCharacterInstance? = null,
         var characterTried: Boolean = false,
         var wedge: Int = 0,
