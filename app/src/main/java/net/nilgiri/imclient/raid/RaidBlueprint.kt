@@ -213,7 +213,7 @@ object RaidCatalog {
             keyword = "fido",
         )
         16004 -> MobInfo(
-            "the giant spider",
+            "the queen spider",
             radius = 6.0,
             height = 10.0,
             hp = 500.0,

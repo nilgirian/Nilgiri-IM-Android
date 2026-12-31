@@ -67,7 +67,7 @@ class RaidProtocolTest {
             {
               "id": "mob-16004",
               "kind": "mob",
-              "label": "the giant spider",
+              "label": "the queen spider",
               "keyword": "spider",
               "x": 994.0,
               "y": 0.0,
@@ -90,7 +90,7 @@ class RaidProtocolTest {
         assertEquals(1202, inbound.message.roomId)
         assertEquals(50.0, inbound.message.map.heightCap, 0.0)
         assertEquals(2, inbound.message.entities.size)
-        assertEquals("the giant spider", inbound.message.entities[1].label)
+        assertEquals("the queen spider", inbound.message.entities[1].label)
         assertEquals("spider", inbound.message.entities[1].keyword)
         assertEquals("spider", inbound.message.entities[1].asEntity().commandKeyword)
         assertEquals(6.0, inbound.message.entities[1].asEntity().radius, 0.0)

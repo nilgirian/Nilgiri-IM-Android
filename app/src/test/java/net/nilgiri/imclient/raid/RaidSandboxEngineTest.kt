@@ -24,7 +24,7 @@ class RaidSandboxEngineTest {
         assertEquals("the beastly fido", world.entity("mob-3062")!!.label)
         assertEquals("fido", world.entity("mob-3062")!!.keyword)
         assertEquals("fido", world.entity("mob-3062")!!.commandKeyword)
-        assertEquals("the giant spider", world.entity("mob-16004")!!.label)
+        assertEquals("the queen spider", world.entity("mob-16004")!!.label)
         assertEquals("spider", world.entity("mob-16004")!!.keyword)
         assertEquals("spider", world.entity("mob-16004")!!.commandKeyword)
         assertEquals(3.0, world.entity("mob-3062")!!.radius, 0.0)
