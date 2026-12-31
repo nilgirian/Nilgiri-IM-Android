@@ -35,11 +35,12 @@ class RaidMathTest {
         val pose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.defaultOrbitPitch, 1.0)
         assertEquals(25.0, pose.y, 1e-9)
         assertEquals(22.0, hypot(pose.x, pose.z), 1e-9)
-        assertEquals(20.0, RaidMath.thirdPersonRadius(RaidMath.maxCameraZoom), 1e-9)
-        assertEquals(248.0, RaidMath.thirdPersonRadius(RaidMath.minCameraZoom), 1e-9)
+        assertEquals(20.0 / 3.0, RaidMath.thirdPersonRadius(RaidMath.maxCameraZoom), 1e-9)
+        assertEquals(RaidMath.defaultThirdPersonRadius, RaidMath.thirdPersonRadius(RaidMath.minCameraZoom), 1e-9)
+        assertEquals(1.0, RaidMath.minCameraZoom, 1e-9)
         val highestPose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.thirdPersonPitchMax, RaidMath.minCameraZoom)
         assertTrue(highestPose.y <= 250.0)
-        assertTrue(highestPose.y > 249.0)
+        assertEquals(3.0 + RaidMath.defaultThirdPersonRadius * sin(RaidMath.thirdPersonPitchMax), highestPose.y, 1e-9)
     }
 
     @Test
@@ -306,10 +307,35 @@ class RaidMathTest {
 
     @Test
     fun thirdPersonCameraZoomLimitsRemainAbsolute() {
-        assertEquals(248.0, RaidMath.thirdPersonRadius(RaidMath.clampZoom(0.0001)), 1e-9)
-        assertEquals(20.0, RaidMath.thirdPersonRadius(RaidMath.clampZoom(1000.0)), 1e-9)
+        assertEquals(RaidMath.defaultThirdPersonRadius, RaidMath.thirdPersonRadius(RaidMath.clampZoom(0.0001)), 1e-9)
+        assertEquals(20.0 / 3.0, RaidMath.thirdPersonRadius(RaidMath.clampZoom(1000.0)), 1e-9)
         val pose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.defaultOrbitPitch, RaidMath.defaultZoom)
         assertEquals(25.0, pose.y, 1e-9)
         assertEquals(PI / 4, kotlin.math.atan2(pose.y - 3.0, hypot(pose.x, pose.z)), 1e-9)
+    }
+
+    @Test
+    fun closeThirdPersonCameraStaysAboveFloorAndOutsidePlayer() {
+        for (zoom in listOf(RaidMath.maxCameraZoom, 2.0, RaidMath.minCameraZoom)) {
+            for (step in 0..20) {
+                val lo = RaidMath.thirdPersonPitchMin
+                val hi = RaidMath.thirdPersonPitchMax
+                val elevation = lo + (hi - lo) * step / 20.0
+                val pose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, elevation, zoom)
+                assertTrue(pose.y >= 1.0)
+                assertTrue(
+                    "camera is inside the player at zoom $zoom, elevation $elevation",
+                    hypot(pose.x, pose.z) > RaidMath.playerRadius || pose.y > 6.5,
+                )
+            }
+        }
+        assertEquals(RaidMath.defaultZoom, RaidMath.clampZoom(Double.NaN), 1e-9)
+    }
+
+    @Test
+    fun firstPersonZoomKeepsItsOwnFieldOfViewRange() {
+        assertEquals(90.0, RaidMath.firstPersonHorizontalFOV(RaidMath.clampFirstPersonZoom(0.1)), 1e-9)
+        assertEquals(45.0, RaidMath.firstPersonHorizontalFOV(RaidMath.clampFirstPersonZoom(100.0)), 1e-9)
+        assertEquals(1.0, RaidMath.clampZoom(0.1), 1e-9)
     }
 }

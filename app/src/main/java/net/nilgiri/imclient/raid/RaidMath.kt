@@ -69,11 +69,15 @@ object RaidMath {
     /** Default hemisphere radius at `zoom = 1`. `R = 22 / sin(π/4) ≈ 31.1127 ft`, 25 ft high and 22 ft back. */
     val defaultThirdPersonRadius = (25.0 - thirdPersonTargetY) / sin(PI / 4)
     val thirdPersonHemisphereRadius = defaultThirdPersonRadius
-    const val thirdPersonRadiusMin = 20.0
-    const val thirdPersonRadiusMax = 248.0
+    /** Closest 3rd-person view is 3x closer than the former 20 ft minimum. */
+    const val thirdPersonRadiusMin = 20.0 / 3.0
+    /** The default view is also the farthest 3rd-person view. */
+    val thirdPersonRadiusMax = defaultThirdPersonRadius
+    const val thirdPersonCameraHeightMin = 1.0
     const val thirdPersonCameraHeightMax = 250.0
     const val defaultZoom = 1.0
-    val minCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMax
+    /** 3rd-person radius = default radius / zoom. Zoom above 1 moves closer. */
+    const val minCameraZoom = defaultZoom
     val maxCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMin
     const val wallOcclusionMargin = 0.5
     const val occludingWallOpacity = 0.25
@@ -452,7 +456,20 @@ object RaidMath {
         return cos(yaw) * distance to sin(yaw) * distance
     }
 
-    fun clampZoom(zoom: Double): Double = clamp(zoom, minCameraZoom, maxCameraZoom)
+    fun clampZoom(zoom: Double): Double {
+        if (!zoom.isFinite()) return if (zoom == Double.POSITIVE_INFINITY) maxCameraZoom else defaultZoom
+        return clamp(zoom, minCameraZoom, maxCameraZoom)
+    }
+
+    /** 1st-person pinch controls FOV independently of the 3rd-person orbit distance. */
+    fun clampFirstPersonZoom(zoom: Double): Double {
+        if (!zoom.isFinite()) return defaultZoom
+        return clamp(
+            zoom,
+            defaultFirstPersonHorizontalFOV / firstPersonHorizontalFOVMax,
+            defaultFirstPersonHorizontalFOV / firstPersonHorizontalFOVMin,
+        )
+    }
 
     fun thirdPersonRadius(zoom: Double): Double = thirdPersonHemisphereRadius / clampZoom(zoom)
 
@@ -504,7 +521,7 @@ object RaidMath {
         val radius = thirdPersonRadius(zoom)
         val elev = clampOrbitPitch(elevation, firstPerson = false)
         val horizontal = radius * cos(elev)
-        val y = (thirdPersonTargetY + radius * sin(elev)).coerceAtMost(thirdPersonCameraHeightMax)
+        val y = (thirdPersonTargetY + radius * sin(elev)).coerceIn(thirdPersonCameraHeightMin, thirdPersonCameraHeightMax)
         val yaw = lockedCameraPositionYaw(playerFacing, orbitYaw)
         return CameraPose(
             playerX + cos(yaw) * horizontal,

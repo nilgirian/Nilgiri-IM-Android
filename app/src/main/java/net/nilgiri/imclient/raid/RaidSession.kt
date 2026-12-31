@@ -236,7 +236,12 @@ class RaidSession(
     }
 
     fun setZoom(next: Double) {
-        updateActiveCamera { it.copy(zoom = RaidMath.clampZoom(next)) }
+        val clamped = if (_state.value.cameraMode == RaidCameraMode.firstPerson) {
+            RaidMath.clampFirstPersonZoom(next)
+        } else {
+            RaidMath.clampZoom(next)
+        }
+        updateActiveCamera { it.copy(zoom = clamped) }
     }
 
     fun adjustOrbitYaw(by: Double) {
