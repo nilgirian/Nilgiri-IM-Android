@@ -204,16 +204,23 @@ class RaidCharacterAnimator(private val random: Random = Random.Default) {
         play(RaidClipAction.hit, restart = true)
     }
 
+    /** Smoothed locomotion playback rate; kept across frames so cadence changes don't flicker. */
+    var playbackRate: Float = 1f
+        private set
+
     /**
      * Advance by [dt] seconds. [durationOf] gives a clip's length in seconds.
-     * [locomotionSpeed] is world units per second; walk playback scales with it.
+     * [locomotionSpeed] is the smoothed ground speed in ft/s.
+     * [naturalWalkSpeed] / [naturalStrafeSpeed] are the ground speeds (ft/s) at which this model's
+     * clips, played at 1x, keep the planted foot still.
      */
     fun advance(
         dt: Float,
         locomotion: RaidLocomotion,
         locomotionSpeed: Double,
-        referenceSpeed: Double,
+        naturalWalkSpeed: Double,
         durationOf: (String) -> Float,
+        naturalStrafeSpeed: Double = naturalWalkSpeed,
     ): RaidClipPose {
         if (!dead) {
             val oneShotDone = action.oneShot && time >= durationOf(clip)
@@ -227,14 +234,16 @@ class RaidCharacterAnimator(private val random: Random = Random.Default) {
                 if (action != loco) play(loco)
             }
         }
-        var rate = 1f
-        if ((action == RaidClipAction.walk || action == RaidClipAction.strafeLeft || action == RaidClipAction.strafeRight) &&
-            referenceSpeed > 0.0 && locomotionSpeed > 0.0
-        ) {
-            rate = (locomotionSpeed / referenceSpeed).toFloat().coerceIn(0.6f, 1.6f)
+        val locomoting = action == RaidClipAction.walk || action == RaidClipAction.strafeLeft || action == RaidClipAction.strafeRight
+        if (locomoting && !dead) {
+            val natural = if (action == RaidClipAction.walk) naturalWalkSpeed else naturalStrafeSpeed
+            val target = RaidGait.playbackRate(locomotionSpeed, natural)
+            playbackRate = RaidGait.smoothRate(playbackRate, target, dt)
+        } else {
+            playbackRate = 1f
         }
         if (!(dead && deathHeld)) {
-            time += dt * rate
+            time += dt * playbackRate
         }
         val duration = durationOf(clip)
         if (action.loop) {
@@ -426,5 +435,48 @@ class RaidEntityMotionSmoother {
         val t = ((now - entry.segmentStart) / entry.duration).coerceIn(0.0, 1.0)
         return (entry.prevX + (entry.targetX - entry.prevX) * t) to
             (entry.prevZ + (entry.targetZ - entry.prevZ) * t)
+    }
+}
+
+/**
+ * Natural ground speeds (ft/s) of each model's in-place Mixamo locomotion clips at playback rate 1x.
+ * Measured from the planted foot's backward slide during stance, scaled to game feet
+ * (6 ft player / 1.73 m Paladin). Walk clip: 1.10 s cycle.
+ */
+object RaidGait {
+    const val MIN_RATE = 0.6f
+    const val MAX_RATE = 2.0f
+    /** Time constant (s) of the exponential smoothing applied to the playback rate. */
+    const val RATE_SMOOTHING_SECONDS = 0.15f
+
+    fun naturalWalkSpeed(model: RaidCharacterModel, sizeMultiplier: Float = 1f): Double {
+        val base = when (model) {
+            RaidCharacterModel.paladin -> 4.5
+            RaidCharacterModel.arissa -> 4.8
+            RaidCharacterModel.genericNpc -> 4.2
+        }
+        return base * kotlin.math.max(sizeMultiplier, 0.1f).toDouble()
+    }
+
+    fun naturalStrafeSpeed(model: RaidCharacterModel, sizeMultiplier: Float = 1f): Double {
+        val base = when (model) {
+            RaidCharacterModel.paladin -> 3.7
+            RaidCharacterModel.arissa -> 3.8
+            RaidCharacterModel.genericNpc -> 3.7
+        }
+        return base * kotlin.math.max(sizeMultiplier, 0.1f).toDouble()
+    }
+
+    /** Playback rate that matches foot cadence to ground speed, clamped to a sane range. */
+    fun playbackRate(groundSpeed: Double, naturalSpeed: Double): Float {
+        if (!groundSpeed.isFinite() || !naturalSpeed.isFinite() || naturalSpeed <= 0.0 || groundSpeed <= 0.0) return 1f
+        return (groundSpeed / naturalSpeed).toFloat().coerceIn(MIN_RATE, MAX_RATE)
+    }
+
+    /** Exponential approach of [current] toward [target] over [dt] seconds. */
+    fun smoothRate(current: Float, target: Float, dt: Float): Float {
+        if (dt <= 0f) return current
+        val alpha = 1f - kotlin.math.exp(-dt / RATE_SMOOTHING_SECONDS)
+        return current + (target - current) * alpha
     }
 }

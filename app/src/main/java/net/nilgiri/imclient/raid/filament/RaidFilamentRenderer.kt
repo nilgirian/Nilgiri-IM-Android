@@ -30,6 +30,7 @@ import net.nilgiri.imclient.raid.RaidCharacterAnimator
 import net.nilgiri.imclient.raid.RaidEntityMotionSmoother
 import net.nilgiri.imclient.raid.RaidCharacterModel
 import net.nilgiri.imclient.raid.RaidCharacterModels
+import net.nilgiri.imclient.raid.RaidGait
 import net.nilgiri.imclient.raid.RaidLocomotion
 import net.nilgiri.imclient.raid.RaidLocomotionDetector
 import net.nilgiri.imclient.raid.RaidEntity
@@ -963,6 +964,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         for (visual in entities.values) {
             val entity = state.world.entity(visual.id)
             val reference = if (entity?.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed
+            val sizeMultiplier = if (visual.characterScale > 0f) visual.characterScale / RaidCharacterModels.scale() else 1f
             if (interpolate && entity != null) {
                 val motion = motionSmoother.sample(
                     entity.id, entity.x, entity.z, entity.animState, entity.isFallen,
@@ -990,7 +992,9 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             }
             val character = visual.character ?: continue
             val pose = visual.animator.advance(
-                dt, visual.locomotion, visual.locomotionSpeed, reference, character::durationOf,
+                dt, visual.locomotion, visual.locomotionSpeed,
+                RaidGait.naturalWalkSpeed(character.model, sizeMultiplier), character::durationOf,
+                naturalStrafeSpeed = RaidGait.naturalStrafeSpeed(character.model, sizeMultiplier),
             )
             character.apply(pose)
             val lift = RaidCharacterModels.deathLift(

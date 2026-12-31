@@ -273,4 +273,46 @@ class RaidCharacterAnimationTest {
         val snapped = smoother.sample("p1", correctedX + 25.0, settled.z, RaidAnimState.idle, false, snapTime, tickInterval, interpolate = true)
         assertEquals(correctedX + 25.0, snapped.x, 1e-6)
     }
+
+    @Test
+    fun gaitPlaybackRateMatchesGroundSpeedToClipNaturalSpeed() {
+        assertEquals(1f, RaidGait.playbackRate(4.5, 4.5), 1e-6f)
+        assertEquals(1.25f, RaidGait.playbackRate(6.0, 4.8), 1e-6f)
+        assertEquals(1.5f, RaidGait.playbackRate(6.75, 4.5), 1e-6f)
+        assertEquals(0.6f, RaidGait.playbackRate(1.0, 4.5), 1e-6f)
+        assertEquals(2.0f, RaidGait.playbackRate(12.0, 4.5), 1e-6f)
+        assertEquals(1f, RaidGait.playbackRate(0.0, 4.5), 1e-6f)
+        assertEquals(4.5, RaidGait.naturalWalkSpeed(RaidCharacterModel.paladin), 1e-9)
+        assertEquals(4.8, RaidGait.naturalWalkSpeed(RaidCharacterModel.arissa), 1e-9)
+        assertEquals(4.2, RaidGait.naturalWalkSpeed(RaidCharacterModel.genericNpc), 1e-9)
+        assertEquals(8.4, RaidGait.naturalWalkSpeed(RaidCharacterModel.genericNpc, 2f), 1e-6)
+    }
+
+    @Test
+    fun walkClipRateFollowsGroundSpeedAndSmoothsChanges() {
+        val a = RaidCharacterAnimator(Random(3))
+        val dt = 1f / 60f
+        val natural = RaidGait.naturalWalkSpeed(RaidCharacterModel.paladin)
+        a.advance(dt, RaidLocomotion.walk, 6.0, natural, durationOf)
+        assertEquals(RaidClipAction.walk, a.action)
+        assertTrue(a.playbackRate < 6.0f / natural.toFloat())
+        repeat(90) { a.advance(dt, RaidLocomotion.walk, 6.0, natural, durationOf) }
+        assertEquals((6.0 / natural).toFloat(), a.playbackRate, 0.01f)
+
+        val before = a.advance(dt, RaidLocomotion.walk, 6.0, natural, durationOf).time
+        // time advanced by dt * rate on the previous step; check rate stays settled
+        assertEquals((6.0 / natural).toFloat(), a.playbackRate, 0.01f)
+        assertTrue(before >= 0f)
+
+        var previous = a.playbackRate
+        repeat(90) {
+            a.advance(dt, RaidLocomotion.walk, 3.0, natural, durationOf)
+            assertTrue(a.playbackRate <= previous + 1e-6f)
+            previous = a.playbackRate
+        }
+        assertEquals((3.0 / natural).toFloat(), a.playbackRate, 0.01f)
+
+        repeat(90) { a.advance(dt, RaidLocomotion.walk, 12.0, natural, durationOf) }
+        assertEquals(2.0f, a.playbackRate, 0.01f)
+    }
 }
