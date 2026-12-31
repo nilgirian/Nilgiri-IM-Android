@@ -160,7 +160,7 @@ class RaidCharacterAnimator(private val random: Random = Random.Default) {
         time = 0f
     }
 
-    /** Snap straight to the end of a death clip (corpses that appear already dead). */
+    /** Snap straight to the end of a death clip (pre-existing corpses on initial room load). */
     fun holdDeathEnd(duration: Float) {
         if (!dead) {
             dead = true
@@ -168,6 +168,17 @@ class RaidCharacterAnimator(private val random: Random = Random.Default) {
         }
         time = duration
         deathHeld = true
+        fade = 1f
+        previousClip = null
+    }
+
+    /** Play a random death clip from t = 0 without crossfading from idle (e.g. a corpse that just replaced a dying mob or player). */
+    fun startDeathFromBeginning() {
+        dead = true
+        deathHeld = false
+        action = RaidClipAction.death
+        clip = RaidClipAction.death.variants[random.nextInt(RaidClipAction.death.variants.size)]
+        time = 0f
         fade = 1f
         previousClip = null
     }

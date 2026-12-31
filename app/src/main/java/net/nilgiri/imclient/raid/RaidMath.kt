@@ -56,7 +56,9 @@ object RaidMath {
     const val defaultThirdPersonElevation = defaultOrbitPitch
     const val defaultFirstPersonYaw = 0.0
     const val defaultFirstPersonPitch = 0.0
-    const val firstPersonEyeHeight = 5.2
+    /** Eye height as a fraction of the player model's standing height (~5.6 ft for the 6 ft Paladin). */
+    const val firstPersonEyeHeightRatio = 0.93
+    const val firstPersonEyeHeight = playerHeight * firstPersonEyeHeightRatio
     const val thirdPersonPitchMin = 0.14
     const val thirdPersonPitchMax = 1.48
     const val firstPersonPitchMin = -0.65
@@ -461,6 +463,14 @@ object RaidMath {
         zoom = defaultZoom,
     ).y
 
+    /** 1st-person eye height for the local player's actual standing model height, feet above the floor. */
+    fun firstPersonEyeHeight(modelHeight: Double?): Double =
+        if (modelHeight != null && modelHeight.isFinite() && modelHeight > 0.0) {
+            modelHeight * firstPersonEyeHeightRatio
+        } else {
+            firstPersonEyeHeight
+        }
+
     fun firstPersonLookTarget(
         playerX: Double,
         playerZ: Double,
@@ -468,12 +478,13 @@ object RaidMath {
         orbitYaw: Double,
         pitch: Double,
         lookDistance: Double = 20.0,
+        eyeHeight: Double = firstPersonEyeHeight,
     ): Triple<Double, Double, Double> {
         val lookYaw = lockedCameraLookYaw(playerFacing, orbitYaw)
         val clamped = clampOrbitPitch(pitch, firstPerson = true)
         return Triple(
             playerX + cos(lookYaw) * lookDistance,
-            firstPersonEyeHeight + tan(clamped) * lookDistance,
+            eyeHeight + tan(clamped) * lookDistance,
             playerZ + sin(lookYaw) * lookDistance,
         )
     }

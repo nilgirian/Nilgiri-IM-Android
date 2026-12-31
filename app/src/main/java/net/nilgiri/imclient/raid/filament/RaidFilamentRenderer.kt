@@ -235,6 +235,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
                 world.startZ.toFloat(),
             ) * rotationY((-inwardYaw).toFloat()),
         )
+        hasAppliedInitialWorld = world.entities.isNotEmpty()
         updateCamera(state)
         updateNameplateShadows(state)
     }
@@ -351,6 +352,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     }
 
     private fun rebuildMap(world: RaidWorld) {
+        hasAppliedInitialWorld = false
         if (floorEntity != 0) {
             scene.removeEntity(floorEntity)
         }
@@ -558,6 +560,11 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         return entity.label.lowercase().contains(token)
     }
 
+    private fun firstPersonEyeHeight(player: RaidEntity): Double {
+        val modelHeight = entities[player.id]?.characterHeight?.takeIf { it > 0f }?.toDouble()
+        return RaidMath.firstPersonEyeHeight(modelHeight)
+    }
+
     private fun updateCamera(state: RaidUiState) {
         val player = state.world.selfPlayer ?: return
         applyProjection(state)
@@ -566,16 +573,17 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val camX: Double
         val camZ: Double
         if (first) {
+            val eyeHeight = firstPersonEyeHeight(player)
             val look = RaidMath.firstPersonLookTarget(
-                player.x, player.z, player.facing, state.let {
-                    if (it.cameraMode == RaidCameraMode.firstPerson) it.firstPersonCamera.yaw else it.thirdPersonCamera.yaw
-                },
-                if (first) state.firstPersonCamera.pitch else state.thirdPersonCamera.pitch,
+                player.x, player.z, player.facing,
+                state.firstPersonCamera.yaw,
+                state.firstPersonCamera.pitch,
+                eyeHeight = eyeHeight,
             )
             camX = player.x
             camZ = player.z
             transform = RaidMath.makeLevelCameraTransform(
-                player.x.toFloat(), RaidMath.firstPersonEyeHeight.toFloat(), player.z.toFloat(),
+                player.x.toFloat(), eyeHeight.toFloat(), player.z.toFloat(),
                 look.first.toFloat(), look.second.toFloat(), look.third.toFloat(),
             )
         } else {
@@ -919,7 +927,13 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val hp = entity.hp
         if (!visual.cuesSeeded) {
             visual.cuesSeeded = true
-            if (entity.isFallen) visual.animator.holdDeathEnd(Float.MAX_VALUE / 4f)
+            if (entity.isFallen) {
+                if (hasAppliedInitialWorld) {
+                    visual.animator.startDeathFromBeginning()
+                } else {
+                    visual.animator.holdDeathEnd(Float.MAX_VALUE / 4f)
+                }
+            }
         } else {
             if (melee > visual.lastMelee) visual.animator.triggerMelee()
             if (cast > visual.lastCast) visual.animator.triggerCast()
@@ -959,6 +973,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     }
 
     private val bossMultipliers = mutableMapOf<Int, Float>()
+    /** True once a non-empty world frame has been applied; newly appearing corpses after that play their fall animation. */
+    private var hasAppliedInitialWorld = false
 
     private fun placeCharacter(visual: EntityVisual, character: RaidCharacterInstance) {
         val scale = visual.characterScale
@@ -1018,7 +1034,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val originY: Float
         val originZ: Float
         if (state.cameraMode == RaidCameraMode.firstPerson) {
-            originX = player.x.toFloat(); originY = RaidMath.firstPersonEyeHeight.toFloat(); originZ = player.z.toFloat()
+            originX = player.x.toFloat(); originY = firstPersonEyeHeight(player).toFloat(); originZ = player.z.toFloat()
         } else {
             val pose = RaidMath.thirdPersonCameraPose(
                 player.x, player.z, player.facing,

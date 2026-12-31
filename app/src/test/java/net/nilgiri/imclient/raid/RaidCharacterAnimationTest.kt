@@ -78,6 +78,21 @@ class RaidCharacterAnimationTest {
     }
 
     @Test
+    fun newlySpawnedCorpsePlaysDeathFromStartAndHoldsEnd() {
+        val a = RaidCharacterAnimator(Random(4))
+        a.startDeathFromBeginning()
+        val first = a.step(0.1f)
+        assertEquals(RaidClipAction.death, first.action)
+        assertEquals(0.1f, first.time, 1e-4f)
+        assertEquals(1f, first.blend, 1e-4f)
+        repeat(100) { a.step(0.05f) }
+        val end = a.step(0.05f)
+        assertEquals(RaidClipAction.death, end.action)
+        assertEquals(first.clip, end.clip)
+        assertEquals(durationOf(end.clip), end.time, 1e-4f)
+    }
+
+    @Test
     fun variantsAreAllUsed() {
         val seen = mutableSetOf<String>()
         val a = RaidCharacterAnimator(Random(5))
