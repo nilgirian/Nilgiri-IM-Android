@@ -45,7 +45,8 @@ data class RaidEntity(
             val explicit = keyword?.trim().orEmpty()
             if (explicit.isNotEmpty()) return explicit
             val last = label.trim().split(Regex("\\s+")).lastOrNull().orEmpty()
-            return last.ifEmpty { label }
+            val cleaned = last.trim { !it.isLetterOrDigit() && it != '-' && it != '_' }
+            return cleaned.ifEmpty { last.ifEmpty { label } }
         }
 
     val isPetrified: Boolean get() = flags.contains(RaidFlag.petrified)

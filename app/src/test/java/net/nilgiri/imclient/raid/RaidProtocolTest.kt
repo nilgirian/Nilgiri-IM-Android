@@ -152,4 +152,27 @@ class RaidProtocolTest {
         assertEquals("ws://10.0.0.8:4101", RaidWire.websocketURL("10.0.0.8"))
         assertEquals("ws://raid.local:4101", RaidWire.websocketURL("ws://raid.local:4101"))
     }
+
+    @Test
+    fun roomDescriptionLabelPrefersExplicitKeywordAndStripsFallbackPunctuation() {
+        val withKeyword = RaidEntity(
+            id = "7002",
+            kind = RaidEntityKind.mob,
+            label = "A beastly fi\ndo is here,\nsniffing the\n streets.",
+            x = 500.0,
+            y = 0.0,
+            z = 250.0,
+            facing = 0.0,
+            radius = 3.0,
+            height = 5.0,
+            modelId = "npc_fido",
+            animState = RaidAnimState.idle,
+            flags = emptyList(),
+            keyword = "fido",
+        )
+        assertEquals("fido", withKeyword.commandKeyword)
+
+        val withoutKeyword = withKeyword.copy(keyword = null)
+        assertEquals("streets", withoutKeyword.commandKeyword)
+    }
 }
