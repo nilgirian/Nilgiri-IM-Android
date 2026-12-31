@@ -368,7 +368,7 @@ class RaidSandboxEngine(playerName: String) {
             append("The corpse is already looted.")
             return
         }
-        world = world.remove(corpse.id)
+        world = world.replace(corpse.withFlag(RaidFlag.looted, true))
         append("You loot the corpse of ${corpse.label}.")
         beginCadence(player.id, now, RaidMath.actionCadenceInterval)
     }

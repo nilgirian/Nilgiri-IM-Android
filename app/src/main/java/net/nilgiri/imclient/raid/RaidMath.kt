@@ -2,6 +2,7 @@ package net.nilgiri.imclient.raid
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -81,9 +82,11 @@ object RaidMath {
     val maxCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMin
     const val wallOcclusionMargin = 0.5
     const val occludingWallOpacity = 0.25
-    const val defaultFirstPersonHorizontalFOV = 75.0
+    /** Default 1st-person horizontal FOV: 2x the former 75 deg view width (~113.82 deg). */
+    val defaultFirstPersonHorizontalFOV = 2.0 * atan(2.0 * tan(Math.toRadians(37.5))) * 180.0 / PI
     const val firstPersonHorizontalFOVMin = 45.0
-    const val firstPersonHorizontalFOVMax = 90.0
+    /** Widest 1st-person horizontal FOV: 2x the former 90 deg view width (~126.87 deg). */
+    val firstPersonHorizontalFOVMax = 2.0 * atan(2.0 * tan(Math.toRadians(45.0))) * 180.0 / PI
     const val defaultThirdPersonHorizontalFOV = 75.0
     const val hexFloorWidth = 6.0
     val hexFloorCircumradius = hexFloorWidth / sqrt(3.0)

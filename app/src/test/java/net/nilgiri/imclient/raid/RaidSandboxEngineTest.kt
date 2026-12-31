@@ -213,4 +213,25 @@ class RaidSandboxEngineTest {
         private const val PI_BACK = Math.PI
         private const val PI_NORTH = Math.PI / 2
     }
+
+    @Test
+    fun lootingCorpseLeavesItOnFloorMarkedLooted() {
+        val engine = RaidSandboxEngine("Sin")
+        val fido = engine.world.entities.first { it.keyword == "fido" }
+        val corpse = fido.copy(
+            id = "corpse-3062",
+            kind = RaidEntityKind.corpse,
+            label = "corpse",
+            x = 5.0,
+            z = 250.0,
+            animState = RaidAnimState.death,
+            flags = emptyList(),
+        )
+        engine.world = engine.world.replace(corpse)
+        engine.tap(corpse.id, now = 10.0)
+        val remaining = engine.world.entity(corpse.id)
+        assertTrue(remaining != null && remaining.isLooted)
+        engine.tap(corpse.id, now = 15.0)
+        assertTrue(engine.log.last().contains("already looted"))
+    }
 }

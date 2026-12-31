@@ -68,8 +68,10 @@ class RaidMathTest {
         val arissaLook = RaidMath.firstPersonLookTarget(2.0, 250.0, 0.0, 0.0, 0.0, eyeHeight = arissaEye)
         assertEquals(arissaEye, arissaLook.second, 1e-9)
         assertEquals(22.0, look.first, 1e-9)
-        assertEquals(75.0, RaidMath.firstPersonHorizontalFOV(1.0), 1e-9)
-        assertEquals(90.0, RaidMath.firstPersonHorizontalFOV(0.5), 1e-9)
+        assertEquals(RaidMath.defaultFirstPersonHorizontalFOV, RaidMath.firstPersonHorizontalFOV(1.0), 1e-9)
+        assertEquals(113.82244830326627, RaidMath.defaultFirstPersonHorizontalFOV, 1e-6)
+        assertEquals(RaidMath.firstPersonHorizontalFOVMax, RaidMath.firstPersonHorizontalFOV(0.5), 1e-9)
+        assertEquals(126.86989764584402, RaidMath.firstPersonHorizontalFOVMax, 1e-6)
         assertEquals(45.0, RaidMath.firstPersonHorizontalFOV(3.0), 1e-9)
     }
 
@@ -334,7 +336,7 @@ class RaidMathTest {
 
     @Test
     fun firstPersonZoomKeepsItsOwnFieldOfViewRange() {
-        assertEquals(90.0, RaidMath.firstPersonHorizontalFOV(RaidMath.clampFirstPersonZoom(0.1)), 1e-9)
+        assertEquals(RaidMath.firstPersonHorizontalFOVMax, RaidMath.firstPersonHorizontalFOV(RaidMath.clampFirstPersonZoom(0.1)), 1e-9)
         assertEquals(45.0, RaidMath.firstPersonHorizontalFOV(RaidMath.clampFirstPersonZoom(100.0)), 1e-9)
         assertEquals(1.0, RaidMath.clampZoom(0.1), 1e-9)
     }

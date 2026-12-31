@@ -40,9 +40,17 @@ class RaidCharacterInstance(
         if (index < 0 || index >= count) return
         val prev = pose.previousClip?.let { clipIndex[it] }?.takeIf { it in 0 until count }
         try {
+            // gltfio wraps animation time modulo duration; keep non-looping clips just shy of
+            // duration so Death holds its final prone frame instead of wrapping back to t = 0.
+            val duration = clipDuration[pose.clip] ?: 0f
+            val sampleTime = if (!pose.action.loop && duration > 0f && pose.time >= duration) {
+                (duration - 1e-3f).coerceAtLeast(0f)
+            } else {
+                pose.time
+            }
             // gltfio order: applyAnimation gets the current clip (alpha = 1); applyCrossFade gets
             // the previous clip (alpha = 0). blend runs 0 -> 1 toward the current clip.
-            animator.applyAnimation(index, pose.time)
+            animator.applyAnimation(index, sampleTime)
             if (prev != null && pose.blend < 1f) {
                 animator.applyCrossFade(prev, pose.previousTime, pose.blend)
             }
