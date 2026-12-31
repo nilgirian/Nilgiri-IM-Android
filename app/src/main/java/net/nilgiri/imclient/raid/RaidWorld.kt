@@ -37,6 +37,7 @@ data class RaidEntity(
     val maxMv: Double? = null,
     val vnum: Int? = null,
     val keyword: String? = null,
+    val sex: String? = null,
 ) {
     /** Hot-button / command token: explicit [keyword], else the last word of [label]. */
     val commandKeyword: String
@@ -61,7 +62,7 @@ data class RaidEntity(
         get() = (kind == RaidEntityKind.player || kind == RaidEntityKind.mob) && !isDead && kind != RaidEntityKind.corpse
     val isFallen: Boolean get() = isDead || kind == RaidEntityKind.corpse
     val isPlayerCorpse: Boolean
-        get() = kind == RaidEntityKind.corpse && (id.startsWith("corpse-player") || modelId.contains("player"))
+        get() = kind == RaidEntityKind.corpse && (id.startsWith("corpse-player") || modelId.contains("player") || sex != null)
     val movementLocked: Boolean get() = isPetrified || isDead || isStunned
 
     fun matchesCommandName(name: String): Boolean {

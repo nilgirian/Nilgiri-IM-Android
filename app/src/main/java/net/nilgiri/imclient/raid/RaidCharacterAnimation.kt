@@ -28,6 +28,24 @@ enum class RaidCharacterModel(val assetPath: String) {
 enum class RaidSex { male, female, unknown }
 
 object RaidCharacterModels {
+    /** Reference sizes: one factor for every model keeps their real relative heights. */
+    const val PALADIN_HEIGHT_METERS = 1.73f
+    const val NORMAL_MOB_HEIGHT = 5.0f
+    val unitsPerMeter: Float get() = RaidMath.playerHeight.toFloat() / PALADIN_HEIGHT_METERS
+
+    /** Model-space lowest point (meters) of each generic NPC death clip's final frame. */
+    private val genericDeathEndY = mapOf(
+        "Death" to -0.440f,
+        "Death - 02" to -0.460f,
+        "Death - 03" to -0.478f,
+    )
+
+    fun parseSex(sex: String?): RaidSex = when (sex?.trim()?.lowercase()) {
+        "male" -> RaidSex.male
+        "female" -> RaidSex.female
+        else -> RaidSex.unknown
+    }
+
     /**
      * Players: male -> Paladin, female -> Arissa, unknown (including the sandbox) -> Paladin.
      * Every NPC/mob, the boss, and mob corpses -> generic NPC. If that GLB is missing from assets,
@@ -38,16 +56,42 @@ object RaidCharacterModels {
         entity: RaidEntity,
         world: RaidWorld,
         mode: RaidPlayMode,
-        sexOf: (String) -> RaidSex = { RaidSex.unknown },
+        sexOf: (RaidEntity) -> RaidSex = { parseSex(it.sex) },
     ): RaidCharacterModel? {
         val playerLike = entity.kind == RaidEntityKind.player || entity.isPlayerCorpse
         if (playerLike) {
-            return if (sexOf(entity.id) == RaidSex.female) RaidCharacterModel.arissa else RaidCharacterModel.paladin
+            if (mode == RaidPlayMode.sandbox) return RaidCharacterModel.paladin
+            return if (sexOf(entity) == RaidSex.female) RaidCharacterModel.arissa else RaidCharacterModel.paladin
         }
         return when (entity.kind) {
             RaidEntityKind.mob, RaidEntityKind.corpse -> RaidCharacterModel.genericNpc
             else -> null
         }
+    }
+
+    /** Bosses keep the relative bigness of their primitive: sandbox boss cone 10 vs. mob cone 5. */
+    fun sizeMultiplier(entity: RaidEntity): Float =
+        if (entity.kind == RaidEntityKind.mob && entity.isBoss && entity.height > 0.0) {
+            (entity.height.toFloat() / NORMAL_MOB_HEIGHT).coerceAtLeast(1f)
+        } else if (entity.isBoss) {
+            2f
+        } else {
+            1f
+        }
+
+    fun scale(multiplier: Float = 1f): Float = unitsPerMeter * multiplier
+
+    /**
+     * Extra upward offset in model meters. The final corpse pose rests on the floor;
+     * the correction eases in during the second half of the death animation.
+     */
+    fun deathLift(model: RaidCharacterModel, pose: RaidClipPose, duration: Float, feetY: Float): Float {
+        if (model != RaidCharacterModel.genericNpc || pose.action != RaidClipAction.death) return 0f
+        val endY = genericDeathEndY[pose.clip] ?: return 0f
+        val full = (-(endY - feetY)).coerceAtLeast(0f)
+        if (duration <= 0f) return full
+        val t = ((pose.time / duration - 0.5f) / 0.5f).coerceIn(0f, 1f)
+        return full * t * t * (3f - 2f * t)
     }
 }
 

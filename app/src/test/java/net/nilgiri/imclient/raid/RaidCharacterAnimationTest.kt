@@ -114,11 +114,55 @@ class RaidCharacterAnimationTest {
         }
         assertEquals(
             RaidCharacterModel.arissa,
-            RaidCharacterModels.modelFor(player, world, RaidPlayMode.live) { RaidSex.female },
+            RaidCharacterModels.modelFor(player, world, RaidPlayMode.live) { _: RaidEntity -> RaidSex.female },
         )
         assertEquals(
             RaidCharacterModel.paladin,
-            RaidCharacterModels.modelFor(player, world, RaidPlayMode.live) { RaidSex.male },
+            RaidCharacterModels.modelFor(player, world, RaidPlayMode.live) { _: RaidEntity -> RaidSex.male },
         )
+    }
+
+    @Test
+    fun wireSexSelectsLivePlayerModel() {
+        val world = RaidWorld.room1202Sandbox("Sin")
+        for ((wire, expected) in listOf(
+            "female" to RaidCharacterModel.arissa,
+            "male" to RaidCharacterModel.paladin,
+            "neutral" to RaidCharacterModel.paladin,
+            null to RaidCharacterModel.paladin,
+        )) {
+            val sex = if (wire == null) "" else ",\"sex\":\"$wire\""
+            val json = "{\"id\":\"p1\",\"kind\":\"player\",\"x\":0,\"z\":0,\"radius\":2$sex}"
+            val entity = RaidWire.json.decodeFromString<RaidEntityDTO>(json).asEntity()
+            assertEquals(wire, entity.sex)
+            assertEquals(expected, RaidCharacterModels.modelFor(entity, world, RaidPlayMode.live))
+            assertEquals(RaidCharacterModel.paladin, RaidCharacterModels.modelFor(entity, world, RaidPlayMode.sandbox))
+        }
+        val corpse = RaidEntityDTO(
+            id = "corpse-42", kind = "corpse", x = 0.0, z = 0.0, radius = 1.0, sex = "female",
+        ).asEntity()
+        assertEquals(RaidCharacterModel.arissa, RaidCharacterModels.modelFor(corpse, world, RaidPlayMode.live))
+    }
+
+    @Test
+    fun allModelsShareOneScaleAndBossIsBigger() {
+        val world = RaidWorld.room1202Sandbox("Sin")
+        val player = world.entities.first { it.kind == RaidEntityKind.player }
+        val boss = world.entities.first { it.isBoss }
+        assertEquals(1f, RaidCharacterModels.sizeMultiplier(player))
+        assertEquals(RaidMath.playerHeight.toFloat(), 1.73f * RaidCharacterModels.scale(), 1e-4f)
+        assertEquals(2f, RaidCharacterModels.sizeMultiplier(boss))
+    }
+
+    @Test
+    fun genericNpcDeathEndsOnFloor() {
+        for ((clip, endY) in listOf("Death" to -0.440f, "Death - 02" to -0.460f, "Death - 03" to -0.478f)) {
+            val a = RaidCharacterAnimator(Random(4))
+            a.holdDeathEnd(Float.MAX_VALUE / 4f)
+            val held = a.step(0.05f).copy(clip = clip)
+            assertEquals(0f, endY + RaidCharacterModels.deathLift(RaidCharacterModel.genericNpc, held.copy(time = 3f), 3f, 0f), 1e-4f)
+            assertEquals(0f, RaidCharacterModels.deathLift(RaidCharacterModel.genericNpc, held.copy(time = 0f), 3f, 0f), 1e-4f)
+            assertEquals(0f, RaidCharacterModels.deathLift(RaidCharacterModel.paladin, held, 3f, 0f), 1e-4f)
+        }
     }
 }

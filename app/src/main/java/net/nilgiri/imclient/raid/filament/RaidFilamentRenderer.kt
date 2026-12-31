@@ -453,7 +453,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val labelY = if (fallen) {
             (entity.radius * 2).toFloat() + LABEL_CLEARANCE + labelWorldHeight / 2f
         } else {
-            entity.height.toFloat() + LABEL_CLEARANCE + labelWorldHeight / 2f
+            val shownHeight = if (modeled && visual.character != null) visual.characterHeight else entity.height.toFloat()
+            shownHeight + LABEL_CLEARANCE + labelWorldHeight / 2f
         }
         val labelWorld = translation(entity.x.toFloat(), entity.y.toFloat() + labelY, entity.z.toFloat())
         setTransform(
@@ -785,6 +786,13 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     /** Loads the Mixamo model for this entity once; false means keep the primitive. */
     private fun ensureCharacter(visual: EntityVisual, entity: RaidEntity, state: RaidUiState): Boolean {
         val model = RaidCharacterModels.modelFor(entity, state.world, state.mode) ?: return false
+        val existing = visual.character
+        if (existing != null && existing.model != model) {
+            val replacement = characters.createInstance(model)
+            characters.removeFromScene(scene, existing)
+            visual.character = replacement
+            replacement?.let { characters.addToScene(scene, it) }
+        }
         if (!visual.characterTried) {
             visual.characterTried = true
             visual.character = characters.createInstance(model)
@@ -806,11 +814,21 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         state: RaidUiState,
         root: FloatArray,
     ) {
-        val scale = (entity.height / character.height).toFloat()
-        // The model faces glTF +Z; the wedge faces local +X, so turn the model by +90 degrees.
-        val local = rotationY((PI / 2).toFloat()) * scaleMatrix(scale, scale, scale) *
-            translation(0f, -character.feetY, 0f)
-        setTransform(character.root, root * local)
+        val multiplier = if (entity.kind == RaidEntityKind.corpse && !entity.isPlayerCorpse) {
+            bossMultipliers[entity.vnum ?: -1] ?: when {
+                entity.isBoss || entity.vnum == 16004 -> 2f
+                else -> 1f
+            }
+        } else {
+            RaidCharacterModels.sizeMultiplier(entity)
+        }
+        if (entity.kind == RaidEntityKind.mob && entity.isBoss) {
+            entity.vnum?.let { bossMultipliers[it] = multiplier }
+        }
+        visual.characterRoot = root
+        visual.characterScale = RaidCharacterModels.scale(multiplier)
+        visual.characterHeight = character.height * visual.characterScale
+        placeCharacter(visual, character)
 
         val hideSelf = entity.kind == RaidEntityKind.player &&
             entity.id == world.selfId &&
@@ -877,7 +895,24 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
                 dt, visual.locomotion, visual.locomotionSpeed, reference, character::durationOf,
             )
             character.apply(pose)
+            val lift = RaidCharacterModels.deathLift(
+                character.model, pose, character.durationOf(pose.clip), character.feetY,
+            )
+            if (lift != visual.deathLift) {
+                visual.deathLift = lift
+                placeCharacter(visual, character)
+            }
         }
+    }
+
+    private val bossMultipliers = mutableMapOf<Int, Float>()
+
+    private fun placeCharacter(visual: EntityVisual, character: RaidCharacterInstance) {
+        val scale = visual.characterScale
+        // The model faces glTF +Z; the wedge faces local +X, so turn the model by +90 degrees.
+        val local = rotationY((PI / 2).toFloat()) * scaleMatrix(scale, scale, scale) *
+            translation(0f, -character.feetY + visual.deathLift, 0f)
+        setTransform(character.root, visual.characterRoot * local)
     }
 
     private fun billboardMatrix(): FloatArray = RaidMath.makeBillboardMatrix(lastCameraTransform)
@@ -992,6 +1027,10 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         var lastCast: Int = 0,
         var lastHp: Double? = null,
         var cuesSeeded: Boolean = false,
+        var characterRoot: FloatArray = translation(0f, 0f, 0f),
+        var characterScale: Float = 1f,
+        var characterHeight: Float = 0f,
+        var deathLift: Float = 0f,
     )
 }
 

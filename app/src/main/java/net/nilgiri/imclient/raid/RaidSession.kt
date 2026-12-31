@@ -477,10 +477,11 @@ class RaidSession(
             val index = next.indexOfFirst { it.id == entity.id }
             if (index >= 0) {
                 val previousEntity = next[index]
-                next[index] = if (entity.keyword.isNullOrBlank() && !previousEntity.keyword.isNullOrBlank()) {
-                    entity.copy(keyword = previousEntity.keyword)
+                val withSex = if (entity.sex == null && previousEntity.sex != null) entity.copy(sex = previousEntity.sex) else entity
+                next[index] = if (withSex.keyword.isNullOrBlank() && !previousEntity.keyword.isNullOrBlank()) {
+                    withSex.copy(keyword = previousEntity.keyword)
                 } else {
-                    entity
+                    withSex
                 }
             } else {
                 next += entity
