@@ -95,7 +95,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         const val LABEL_WORLD_HEIGHT = 3.8f
         const val LABEL_CLEARANCE = 0.45f
         /** Temporary sandbox-only toggle: draw the old cylinder/cone beside each character to compare heights. */
-        const val SHOW_SANDBOX_HEIGHT_REFERENCE = true
+        const val SHOW_SANDBOX_HEIGHT_REFERENCE = false
         private const val SANDBOX_HEIGHT_REF_GAP = 1.75f
 
         init {
@@ -125,7 +125,11 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         camera = engine.createCamera(cameraEntity)
         view.scene = scene
         view.camera = camera
-        view.isPostProcessingEnabled = false
+        // Post-processing runs Filament's tone mapping and linear-to-sRGB OETF.
+        // Without it, SRGB8_A8 textures (decoded to linear on sample) output raw linear RGB,
+        // crushing mid-dark character textures. Keep AA off for mobile GPU performance.
+        view.isPostProcessingEnabled = true
+        view.antiAliasing = View.AntiAliasing.NONE
         renderer.clearOptions = Renderer.ClearOptions().apply {
             clear = true
             clearColor = doubleArrayOf(0.08, 0.10, 0.14, 1.0)
@@ -313,27 +317,30 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     }
 
     private fun addLights() {
+        // Angle the key sun from south-west-above so vertical camera-facing sides of characters
+        // (and south-facing mobs) get direct light instead of sitting in self-shadow.
         val sun = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(1.0f, 0.96f, 0.90f)
+            .color(1.0f, 0.97f, 0.92f)
             .intensity(80_000f)
-            .direction(0.35f, -1.0f, -0.25f)
+            .direction(0.35f, -0.75f, 0.55f)
             .castShadows(false)
             .build(engine, sun)
         scene.addEntity(sun)
 
+        // Opposite north-east-above fill so characters remain readable from any camera orbit angle.
         val fill = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(0.55f, 0.62f, 0.75f)
-            .intensity(25_000f)
-            .direction(-0.4f, -0.3f, 0.6f)
+            .color(0.80f, 0.85f, 0.95f)
+            .intensity(40_000f)
+            .direction(-0.55f, -0.55f, -0.60f)
             .castShadows(false)
             .build(engine, fill)
         scene.addEntity(fill)
 
         val ibl = IndirectLight.Builder()
-            .irradiance(1, floatArrayOf(0.55f, 0.58f, 0.62f))
-            .intensity(30_000f)
+            .irradiance(1, floatArrayOf(0.80f, 0.82f, 0.86f))
+            .intensity(45_000f)
             .build(engine)
         scene.indirectLight = ibl
     }
