@@ -74,6 +74,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private val clampSampler: TextureSampler
 
     private val gpuMeshes = mutableListOf<GpuMesh>()
+    private val materialInstances = RaidMaterialInstanceLedger<MaterialInstance>()
+    private var destroyed = false
     private val entities = mutableMapOf<String, EntityVisual>()
     private val motionSmoother = RaidEntityMotionSmoother()
     private var floorEntity = 0
@@ -145,15 +147,15 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         brickTexture = uploadBitmap(RaidTextures.brickWall(), mipmaps = true)
         entranceTexture = uploadBitmap(RaidTextures.entranceMarker(), mipmaps = false)
         addLights()
-        targetRing = addMesh(RaidMeshes.ring(1f, 0.08f), unlitColor.createInstance().also {
+        targetRing = addMesh(RaidMeshes.ring(1f, 0.08f), materialInstances.track(unlitColor.createInstance()).also {
             it.setParameter("baseColor", 1f, 0.92f, 0.2f, 0.9f)
         })
-        aoeRing = addMesh(RaidMeshes.ring(1f, 0.12f), unlitColor.createInstance().also {
+        aoeRing = addMesh(RaidMeshes.ring(1f, 0.12f), materialInstances.track(unlitColor.createInstance()).also {
             it.setParameter("baseColor", 1f, 0.55f, 0.15f, 0.7f)
         })
         entranceMarker = addMesh(
             RaidMeshes.semicircleDisk(RaidMath.entranceOuterRadius.toFloat(), segments = 48),
-            unlitBillboard.createInstance().also { instance ->
+            materialInstances.track(unlitBillboard.createInstance()).also { instance ->
                 entranceTexture?.let { instance.setParameter("albedo", it, clampSampler) }
             },
         )
@@ -275,6 +277,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     }
 
     fun destroy() {
+        if (destroyed) return
+        destroyed = true
         detach()
         entities.values.forEach { destroyVisual(it) }
         entities.clear()
@@ -283,9 +287,10 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             engine.destroyEntity(mesh.entity)
             engine.destroyVertexBuffer(mesh.vb)
             engine.destroyIndexBuffer(mesh.ib)
-            mesh.instances.forEach { engine.destroyMaterialInstance(it) }
         }
         gpuMeshes.clear()
+        // Includes instances that were created but never attached to a mesh.
+        materialInstances.releaseAll { engine.destroyMaterialInstance(it) }
         hexTexture?.let { engine.destroyTexture(it) }
         brickTexture?.let { engine.destroyTexture(it) }
         entranceTexture?.let { engine.destroyTexture(it) }
@@ -360,7 +365,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         mapLength = world.map.length
         mapWidth = world.map.width
         val floorRepeat = RaidMath.hexFloorRepeat(mapLength, mapWidth)
-        val floorMat = litTexture.createInstance()
+        val floorMat = materialInstances.track(litTexture.createInstance())
         hexTexture?.let { floorMat.setParameter("albedo", it, sampler) }
         floorMat.setParameter("roughness", 0.85f)
         floorMat.setParameter("uvScale", floorRepeat.first.toFloat(), floorRepeat.second.toFloat())
@@ -384,11 +389,11 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         z: Float,
     ) {
         val repeat = RaidMath.brickWallRepeat(wallLength, height.toDouble())
-        val opaque = litTexture.createInstance()
+        val opaque = materialInstances.track(litTexture.createInstance())
         brickTexture?.let { opaque.setParameter("albedo", it, sampler) }
         opaque.setParameter("roughness", 0.9f)
         opaque.setParameter("uvScale", repeat.first.toFloat(), repeat.second.toFloat())
-        val fade = litTextureFade.createInstance()
+        val fade = materialInstances.track(litTextureFade.createInstance())
         brickTexture?.let { fade.setParameter("albedo", it, sampler) }
         fade.setParameter("roughness", 0.9f)
         fade.setParameter("uvScale", repeat.first.toFloat(), repeat.second.toFloat())
@@ -402,12 +407,12 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     private fun createEntity(entity: RaidEntity): EntityVisual {
         val mesh = meshFor(entity)
-        val bodyInstance = litColor.createInstance()
-        val frontInstance = litColor.createInstance()
+        val bodyInstance = materialInstances.track(litColor.createInstance())
+        val frontInstance = materialInstances.track(litColor.createInstance())
         val renderable = addMesh(mesh, bodyInstance, if (mesh.frontIndexCount > 0) frontInstance else null)
-        val labelInstance = unlitBillboard.createInstance()
+        val labelInstance = materialInstances.track(unlitBillboard.createInstance())
         val label = addMesh(RaidMeshes.billboard(1f, 1f), labelInstance)
-        val shadowInstance = unlitBillboard.createInstance()
+        val shadowInstance = materialInstances.track(unlitBillboard.createInstance())
         val shadow = addMesh(RaidMeshes.billboard(1f, 1f), shadowInstance)
         return EntityVisual(id = entity.id, body = renderable, label = label, bodyInstance = bodyInstance, frontInstance = frontInstance, labelInstance = labelInstance, meshKey = meshKey(entity), labelKey = "", shadow = shadow, shadowInstance = shadowInstance)
     }
@@ -889,7 +894,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             visual.character = characters.createInstance(model)
             visual.character?.let { character ->
                 characters.addToScene(scene, character)
-                val wedgeInstance = unlitColor.createInstance()
+                val wedgeInstance = materialInstances.track(unlitColor.createInstance())
                 wedgeInstance.setParameter("baseColor", 1f, 0.92f, 0.15f, 1f)
                 visual.wedge = addMesh(RaidMeshes.frontWedge((entity.radius * 1.35).toFloat()), wedgeInstance)
             }
