@@ -66,8 +66,8 @@ object RaidMath {
     const val firstPersonPitchMin = -0.65
     const val firstPersonPitchMax = 0.65
     const val thirdPersonTargetY = 3.0
-    /** Default hemisphere radius at `zoom = 1`. `R = 47 / sin(π/4) ≈ 66.4680 ft`, 50 ft high and 47 ft back. */
-    val defaultThirdPersonRadius = (50.0 - thirdPersonTargetY) / sin(PI / 4)
+    /** Default hemisphere radius at `zoom = 1`. `R = 22 / sin(π/4) ≈ 31.1127 ft`, 25 ft high and 22 ft back. */
+    val defaultThirdPersonRadius = (25.0 - thirdPersonTargetY) / sin(PI / 4)
     val thirdPersonHemisphereRadius = defaultThirdPersonRadius
     const val thirdPersonRadiusMin = 20.0
     const val thirdPersonRadiusMax = 248.0

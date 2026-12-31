@@ -131,6 +131,7 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
             result.feetY = model.feetYMeters
             result.height = model.heightMeters
             tuneMaterials(instance)
+            disableCulling(instance)
             animator.applyAnimation(result.clipIndex["Idle"] ?: 0, 0f)
             animator.updateBoneMatrices()
             result
@@ -145,6 +146,21 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
      * so metallic materials reflect black. Make the Mixamo character materials dielectric so
      * their diffuse textures keep full reflectance under the scene's sun, fill, and IBL.
      */
+    /**
+     * Mixamo skinned meshes sit under an Armature scaled by 0.01, so gltfio's renderable AABB is
+     * 100x too small and sits near the feet (y ≈ 0). In 1st-person at melee range, y = 0 drops
+     * below the bottom frustum plane and Filament culls the entire NPC. Animated poses (death,
+     * melee) also move vertices outside the bind-pose AABB. Disable frustum culling for character
+     * renderables so nearby and animated characters never pop out.
+     */
+    private fun disableCulling(instance: FilamentInstance) {
+        val rm = engine.renderableManager
+        for (entity in instance.entities) {
+            val ri = rm.getInstance(entity)
+            if (ri != 0) rm.setCulling(ri, false)
+        }
+    }
+
     private fun tuneMaterials(instance: FilamentInstance) {
         for (mi in instance.materialInstances) {
             try {

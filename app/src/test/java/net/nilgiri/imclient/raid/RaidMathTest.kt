@@ -31,10 +31,10 @@ class RaidMathTest {
     @Test
     fun defaultThirdPersonHeightIsAbout100Feet() {
         assertEquals(PI / 4, RaidMath.defaultOrbitPitch, 1e-9)
-        assertEquals(47.0 / sin(PI / 4), RaidMath.defaultThirdPersonRadius, 1e-9)
+        assertEquals(22.0 / sin(PI / 4), RaidMath.defaultThirdPersonRadius, 1e-9)
         val pose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.defaultOrbitPitch, 1.0)
-        assertEquals(50.0, pose.y, 1e-9)
-        assertEquals(47.0, hypot(pose.x, pose.z), 1e-9)
+        assertEquals(25.0, pose.y, 1e-9)
+        assertEquals(22.0, hypot(pose.x, pose.z), 1e-9)
         assertEquals(20.0, RaidMath.thirdPersonRadius(RaidMath.maxCameraZoom), 1e-9)
         assertEquals(248.0, RaidMath.thirdPersonRadius(RaidMath.minCameraZoom), 1e-9)
         val highestPose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.thirdPersonPitchMax, RaidMath.minCameraZoom)
@@ -309,7 +309,7 @@ class RaidMathTest {
         assertEquals(248.0, RaidMath.thirdPersonRadius(RaidMath.clampZoom(0.0001)), 1e-9)
         assertEquals(20.0, RaidMath.thirdPersonRadius(RaidMath.clampZoom(1000.0)), 1e-9)
         val pose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.defaultOrbitPitch, RaidMath.defaultZoom)
-        assertEquals(50.0, pose.y, 1e-9)
+        assertEquals(25.0, pose.y, 1e-9)
         assertEquals(PI / 4, kotlin.math.atan2(pose.y - 3.0, hypot(pose.x, pose.z)), 1e-9)
     }
 }
