@@ -111,6 +111,10 @@ data class RaidWorld(
     val targetedId: String? = null,
     val aoeVisual: RaidAoEVisual? = null,
     val attackFlashUntil: Map<String, Double> = emptyMap(),
+    /** Monotonic count of melee swings per entity, so renderers see swings even if a frame is skipped. */
+    val meleeSerial: Map<String, Int> = emptyMap(),
+    /** Monotonic count of spell casts per entity. */
+    val castSerial: Map<String, Int> = emptyMap(),
 ) {
     val selfPlayer: RaidEntity? get() = entities.firstOrNull { it.id == selfId }
 
@@ -120,6 +124,10 @@ data class RaidWorld(
         if (id == selfId) return this
         return copy(attackFlashUntil = attackFlashUntil + (id to now + ATTACK_FLASH_DURATION))
     }
+
+    fun noteMelee(id: String): RaidWorld = copy(meleeSerial = meleeSerial + (id to (meleeSerial[id] ?: 0) + 1))
+
+    fun noteCast(id: String): RaidWorld = copy(castSerial = castSerial + (id to (castSerial[id] ?: 0) + 1))
 
     fun expireAttackFlashes(now: Double): RaidWorld {
         val next = attackFlashUntil.filter { it.value > now }

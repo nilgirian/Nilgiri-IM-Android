@@ -95,6 +95,34 @@ object RaidMeshes {
         return mesh.build()
     }
 
+    /**
+     * Flat yellow front-quarter wedge on the ground (local +X is forward), used under Mixamo
+     * characters whose body no longer carries the cylinder's yellow quarter.
+     */
+    fun frontWedge(radius: Float, segments: Int = 12): RaidMesh {
+        val half = RaidMath.frontQuarterHalfAngle.toFloat()
+        val count = max(segments, 1)
+        val vertexCount = count + 2
+        val positions = FloatArray(vertexCount * 3)
+        val normals = FloatArray(vertexCount * 3)
+        val uvs = FloatArray(vertexCount * 2)
+        normals[1] = 1f
+        for (index in 0..count) {
+            val t = -half + 2f * half * index / count
+            val v = index + 1
+            positions[v * 3] = radius * cos(t)
+            positions[v * 3 + 2] = radius * sin(t)
+            normals[v * 3 + 1] = 1f
+        }
+        val indices = IntArray(count * 3)
+        for (index in 0 until count) {
+            indices[index * 3] = 0
+            indices[index * 3 + 1] = index + 2
+            indices[index * 3 + 2] = index + 1
+        }
+        return RaidMesh(positions, normals, uvs, indices, indices.size, 0)
+    }
+
     fun quarteredCone(radius: Float, height: Float): RaidMesh {
         val mesh = MeshAccum()
         val half = RaidMath.frontQuarterHalfAngle.toFloat()

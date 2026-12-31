@@ -113,6 +113,7 @@ dependencies {
     // with matc from Filament 1.71.6 so the runtime package matches.
     implementation(libs.filament.android)
     implementation(libs.filament.utils.android)
+    implementation(libs.filament.gltfio.android)
 
     testImplementation(libs.junit)
 

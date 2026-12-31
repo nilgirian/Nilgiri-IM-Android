@@ -25,6 +25,11 @@ import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
 import net.nilgiri.imclient.raid.RaidCameraMode
+import net.nilgiri.imclient.raid.RaidCharacterAnimator
+import net.nilgiri.imclient.raid.RaidCharacterModel
+import net.nilgiri.imclient.raid.RaidCharacterModels
+import net.nilgiri.imclient.raid.RaidLocomotion
+import net.nilgiri.imclient.raid.RaidLocomotionDetector
 import net.nilgiri.imclient.raid.RaidEntity
 import net.nilgiri.imclient.raid.RaidEntityKind
 import net.nilgiri.imclient.raid.RaidMath
@@ -38,6 +43,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.PI
 
 class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCallback {
     private val engine: Engine
@@ -78,6 +84,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private var latest: RaidUiState? = null
     private val labelCache = mutableMapOf<String, Pair<Texture, Float>>()
     private val retainedBuffers = mutableListOf<ByteBuffer>()
+    private lateinit var characters: RaidCharacterLibrary
+    private var lastFrameNanos = 0L
 
     var onTapEntity: ((String) -> Unit)? = null
 
@@ -105,6 +113,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         )
         uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
         engine = Engine.create()
+        characters = RaidCharacterLibrary(context, engine)
         renderer = engine.createRenderer()
         scene = engine.createScene()
         view = engine.createView()
@@ -235,6 +244,9 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     override fun doFrame(frameTimeNanos: Long) {
         Choreographer.getInstance().postFrameCallback(this)
+        val dt = if (lastFrameNanos == 0L) 0f else ((frameTimeNanos - lastFrameNanos) / 1e9f).coerceIn(0f, 0.1f)
+        lastFrameNanos = frameTimeNanos
+        animateCharacters(dt)
         val chain = swapChain ?: return
         if (!uiHelper.isReadyToRender) return
         if (renderer.beginFrame(chain, frameTimeNanos)) {
@@ -247,6 +259,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         detach()
         entities.values.forEach { destroyVisual(it) }
         entities.clear()
+        characters.destroy()
         gpuMeshes.forEach { mesh ->
             engine.destroyEntity(mesh.entity)
             engine.destroyVertexBuffer(mesh.vb)
@@ -405,12 +418,18 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         } else {
             translation(0f, (entity.height / 2).toFloat(), 0f)
         }
+        val modeled = ensureCharacter(visual, entity, state)
+        val character = visual.character
+        if (modeled && character != null) {
+            updateCharacter(visual, character, entity, world, state, root)
+        }
         setTransform(visual.body, root * bodyPose)
 
         val hideSelf = entity.kind == RaidEntityKind.player &&
             entity.id == world.selfId &&
             state.cameraMode == RaidCameraMode.firstPerson
-        setVisible(visual.body, !hideSelf)
+        setVisible(visual.body, !hideSelf && !(modeled && character != null))
+        if (!(modeled && character != null) && visual.wedge != 0) setVisible(visual.wedge, false)
 
         val flashing = world.isAttackFlashing(entity.id, now)
         val wrapLabel = wrapsNameplate(entity)
@@ -758,6 +777,107 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private fun destroyVisual(visual: EntityVisual) {
         scene.removeEntity(visual.body)
         scene.removeEntity(visual.label)
+        if (visual.wedge != 0) scene.removeEntity(visual.wedge)
+        visual.character?.let { characters.removeFromScene(scene, it) }
+        visual.character = null
+    }
+
+    /** Loads the Mixamo model for this entity once; false means keep the primitive. */
+    private fun ensureCharacter(visual: EntityVisual, entity: RaidEntity, state: RaidUiState): Boolean {
+        val model = RaidCharacterModels.modelFor(entity, state.world, state.mode) ?: return false
+        if (!visual.characterTried) {
+            visual.characterTried = true
+            visual.character = characters.createInstance(model)
+            visual.character?.let { character ->
+                characters.addToScene(scene, character)
+                val wedgeInstance = unlitColor.createInstance()
+                wedgeInstance.setParameter("baseColor", 1f, 0.92f, 0.15f, 1f)
+                visual.wedge = addMesh(RaidMeshes.frontWedge((entity.radius * 1.35).toFloat()), wedgeInstance)
+            }
+        }
+        return visual.character != null
+    }
+
+    private fun updateCharacter(
+        visual: EntityVisual,
+        character: RaidCharacterInstance,
+        entity: RaidEntity,
+        world: RaidWorld,
+        state: RaidUiState,
+        root: FloatArray,
+    ) {
+        val scale = (entity.height / character.height).toFloat()
+        // The model faces glTF +Z; the wedge faces local +X, so turn the model by +90 degrees.
+        val local = rotationY((PI / 2).toFloat()) * scaleMatrix(scale, scale, scale) *
+            translation(0f, -character.feetY, 0f)
+        setTransform(character.root, root * local)
+
+        val hideSelf = entity.kind == RaidEntityKind.player &&
+            entity.id == world.selfId &&
+            state.cameraMode == RaidCameraMode.firstPerson
+        if (hideSelf) characters.removeFromScene(scene, character) else characters.addToScene(scene, character)
+        setTransform(visual.wedge, root * translation(0f, 0.06f, 0f))
+        setVisible(visual.wedge, !hideSelf && !entity.isFallen)
+
+        // Movement since the previous state sample.
+        val nowNanos = System.nanoTime()
+        if (!visual.lastX.isNaN() && visual.lastSampleNanos != 0L) {
+            val dt = (nowNanos - visual.lastSampleNanos) / 1e9
+            val dx = entity.x - visual.lastX
+            val dz = entity.z - visual.lastZ
+            if (dt > 0.004) {
+                val loco = RaidLocomotionDetector.detect(dx, dz, dt, entity.facing)
+                if (loco != RaidLocomotion.still) {
+                    visual.locomotion = loco
+                    visual.locomotionSpeed = kotlin.math.hypot(dx, dz) / dt
+                    visual.lastMoveNanos = nowNanos
+                } else if (nowNanos - visual.lastMoveNanos > 120_000_000L) {
+                    visual.locomotion = RaidLocomotion.still
+                    visual.locomotionSpeed = 0.0
+                }
+                visual.lastX = entity.x
+                visual.lastZ = entity.z
+                visual.lastSampleNanos = nowNanos
+            }
+        } else {
+            visual.lastX = entity.x
+            visual.lastZ = entity.z
+            visual.lastSampleNanos = nowNanos
+        }
+
+        val melee = world.meleeSerial[entity.id] ?: 0
+        val cast = world.castSerial[entity.id] ?: 0
+        val hp = entity.hp
+        if (!visual.cuesSeeded) {
+            visual.cuesSeeded = true
+            if (entity.isFallen) visual.animator.holdDeathEnd(Float.MAX_VALUE / 4f)
+        } else {
+            if (melee > visual.lastMelee) visual.animator.triggerMelee()
+            if (cast > visual.lastCast) visual.animator.triggerCast()
+            val prevHp = visual.lastHp
+            if (hp != null && prevHp != null && hp < prevHp - 1e-9) visual.animator.triggerHit()
+        }
+        visual.lastMelee = melee
+        visual.lastCast = cast
+        if (hp != null) visual.lastHp = hp
+        visual.animator.setDead(entity.isFallen)
+    }
+
+    private fun animateCharacters(dt: Float) {
+        val state = latest ?: return
+        val nowNanos = System.nanoTime()
+        for (visual in entities.values) {
+            val character = visual.character ?: continue
+            if (nowNanos - visual.lastMoveNanos > 120_000_000L) {
+                visual.locomotion = RaidLocomotion.still
+            }
+            val entity = state.world.entity(visual.id)
+            val reference = if (entity?.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed
+            val pose = visual.animator.advance(
+                dt, visual.locomotion, visual.locomotionSpeed, reference, character::durationOf,
+            )
+            character.apply(pose)
+        }
     }
 
     private fun billboardMatrix(): FloatArray = RaidMath.makeBillboardMatrix(lastCameraTransform)
@@ -858,6 +978,20 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         var meshKey: String,
         var labelKey: String,
         var labelAspect: Float = 1f,
+        var character: RaidCharacterInstance? = null,
+        var characterTried: Boolean = false,
+        var wedge: Int = 0,
+        val animator: RaidCharacterAnimator = RaidCharacterAnimator(),
+        var lastX: Double = Double.NaN,
+        var lastZ: Double = Double.NaN,
+        var lastSampleNanos: Long = 0L,
+        var locomotion: RaidLocomotion = RaidLocomotion.still,
+        var locomotionSpeed: Double = 0.0,
+        var lastMoveNanos: Long = 0L,
+        var lastMelee: Int = 0,
+        var lastCast: Int = 0,
+        var lastHp: Double? = null,
+        var cuesSeeded: Boolean = false,
     )
 }
 

@@ -439,6 +439,9 @@ class RaidSession(
             }
             is RaidInbound.Pong -> Unit
             is RaidInbound.CombatResult -> {
+                inbound.message.hits.mapNotNull { it.sourceId }.distinct().forEach { source ->
+                    _state.update { it.copy(world = it.world.noteMelee(source)) }
+                }
                 inbound.message.hits.forEach { hit ->
                     val source = hit.sourceId
                     val target = hit.targetId
@@ -450,6 +453,9 @@ class RaidSession(
             }
             is RaidInbound.SpellResult -> {
                 val source = inbound.message.sourceId
+                if (source != null) {
+                    _state.update { it.copy(world = it.world.noteCast(source)) }
+                }
                 if (source != null && inbound.message.targetIds.contains(_state.value.world.selfId)) {
                     _state.update { it.copy(world = it.world.flashAttacker(source, nowSeconds())) }
                 }
@@ -505,15 +511,21 @@ class RaidSession(
         var next = world
         val hpDropped = (previousSelfHp ?: player.hp ?: 0.0) > (player.hp ?: 0.0) + 1e-9
         for (entity in world.entities) {
-            if (entity.id == world.selfId) continue
             val prior = previous[entity.id]
             val enteredAttack = entity.animState == RaidAnimState.attack && prior?.animState != RaidAnimState.attack
             val enteredCast = entity.animState == RaidAnimState.cast && prior?.animState != RaidAnimState.cast
             if (!enteredAttack && !enteredCast) continue
+            if (entity.id == world.selfId) {
+                if (enteredAttack) next = next.noteMelee(entity.id)
+                if (enteredCast) next = next.noteCast(entity.id)
+                continue
+            }
             val facingSelf = RaidMath.isFacing(entity.x, entity.z, entity.facing, player.x, player.z)
             val inMelee = RaidMath.circlesInMeleeReach(
                 player.x, player.z, player.radius, entity.x, entity.z, entity.radius,
             )
+            if (enteredAttack) next = next.noteMelee(entity.id)
+            if (enteredCast) next = next.noteCast(entity.id)
             if (facingSelf || inMelee || hpDropped) {
                 next = next.flashAttacker(entity.id, now)
             }
@@ -525,10 +537,12 @@ class RaidSession(
         val now = nowSeconds()
         when (event.kind) {
             "combat_result", "spell_result", "combat_hit" -> {
+                noteEventAction(event)
                 flashAttackerIfHittingSelf(event, now)
                 event.message?.let(::appendLog)
             }
             "spell_aoe" -> {
+                event.sourceId?.let { src -> _state.update { it.copy(world = it.world.noteCast(src)) } }
                 flashAttackerIfHittingSelf(event, now)
                 val sourceId = event.sourceId
                 val source = sourceId?.let { _state.value.world.entity(it) }
@@ -552,6 +566,15 @@ class RaidSession(
                 // Neo-Nilgiri relays the real death, loot, pickup, and use messages verbatim.
             }
             else -> event.message?.let(::appendLog)
+        }
+    }
+
+    /** Counts live swings/casts from events so a one-tick anim_state pulse is not missed. */
+    private fun noteEventAction(event: RaidEventMessage) {
+        val source = event.sourceId ?: return
+        _state.update {
+            val w = it.world
+            it.copy(world = if (event.kind == "spell_result" || event.spell != null) w.noteCast(source) else w.noteMelee(source))
         }
     }
 

@@ -196,6 +196,7 @@ class RaidSandboxEngine(playerName: String) {
             return player
         }
         var nextPlayer = player.copy(animState = RaidAnimState.attack)
+        world = world.noteMelee(player.id)
         val hp = max(0.0, (target.hp ?: 0.0) - damage)
         target = target.copy(hp = hp)
         append("You $label ${target.label} for ${damage.toInt()}.")
@@ -253,6 +254,7 @@ class RaidSandboxEngine(playerName: String) {
                 return player
             }
             var next = player.copy(mana = (player.mana ?: 0.0) - manaCost, animState = RaidAnimState.cast)
+            world = world.noteCast(player.id)
             world = world.copy(
                 aoeVisual = RaidAoEVisual(player.id, player.x, player.z, RaidMath.aoeRadius, 1.2),
             )
@@ -304,6 +306,7 @@ class RaidSandboxEngine(playerName: String) {
         val resolvedId = targetId ?: player.id
         if (resolvedId == player.id) {
             var next = player.copy(mana = (player.mana ?: 0.0) - manaCost, animState = RaidAnimState.cast)
+            world = world.noteCast(player.id)
             if (spell == "heal") {
                 next = next.copy(hp = min(next.maxHp ?: 100.0, (next.hp ?: 0.0) + 25.0))
                 append("You heal yourself.")
@@ -331,6 +334,7 @@ class RaidSandboxEngine(playerName: String) {
             return player
         }
         val next = player.copy(mana = (player.mana ?: 0.0) - manaCost, animState = RaidAnimState.cast)
+        world = world.noteCast(player.id)
         if (spell == "heal") {
             world = world.replace(target.copy(hp = min(target.maxHp ?: 100.0, (target.hp ?: 0.0) + 25.0)))
             append("You heal ${target.label}.")
@@ -664,6 +668,7 @@ class RaidSandboxEngine(playerName: String) {
             if (last != null && now - last < RaidMath.fightRoundInterval) continue
             lastMeleeAt[mob.id] = now
             world = world.flashAttacker(mob.id, now)
+            world = world.noteMelee(mob.id)
             world = world.replace(mob.copy(animState = RaidAnimState.attack))
             val damage = if (mob.isBoss) 18.0 else 6.0
             val hp = max(0.0, (player.hp ?: 0.0) - damage)
