@@ -15,6 +15,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import net.nilgiri.imclient.ui.terminal.ansiAnnotatedString
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -256,18 +261,29 @@ private fun RaidBottomChrome(state: RaidUiState, session: RaidSession) {
                 ChromeButton("Send") { session.submitCommand() }
             }
         }
-        val lines = buildList {
-            addAll(state.logLines)
-            while (size < 3) add(0, " ")
-        }.takeLast(3)
-        Column(
-            Modifier
+        val listState = rememberLazyListState()
+        LaunchedEffect(state.logLines.size) {
+            if (state.logLines.isNotEmpty()) {
+                listState.scrollToItem(state.logLines.lastIndex)
+            }
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
                 .widthIn(max = 520.dp)
-                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                .fillMaxWidth(0.62f)
+                .heightIn(min = 54.dp, max = 82.dp)
+                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                 .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            lines.forEach { line ->
-                Text(line, color = Color.White, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+            itemsIndexed(state.logLines) { _, line ->
+                Text(
+                    text = ansiAnnotatedString(raw = line, columns = 80),
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
             }
         }
     }

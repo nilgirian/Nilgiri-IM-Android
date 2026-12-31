@@ -55,6 +55,8 @@ data class RaidUiState(
 )
 
 /** Shared raid session for the landscape viewport. Sandbox runs locally; live mode speaks PROTOCOL.md. */
+private const val MAX_LOG_LINES = 50
+
 class RaidSession(
     val playerName: String,
     private val autoLive: Boolean = false,
@@ -105,7 +107,7 @@ class RaidSession(
         _state.update {
             it.copy(
                 world = engine.world,
-                logLines = engine.log.takeLast(3),
+                logLines = engine.log.takeLast(MAX_LOG_LINES),
                 mode = RaidPlayMode.sandbox,
                 ended = false,
                 status = "Sandbox · Room 1202",
@@ -541,16 +543,14 @@ class RaidSession(
                         )
                     }
                 }
-                appendLog("${event.spell ?: "spell"} detonates.")
+                // Neo-Nilgiri relays the real AoE spell message verbatim.
             }
             "action_rejected" -> appendLog(event.message ?: event.code ?: "Action rejected.")
-            "death" -> appendLog("Someone dies.")
             "petrify" -> appendLog("A player turns to stone.")
             "reconnect" -> appendLog("A player reconnects.")
-            "boss_down" -> appendLog("The boss is down.")
-            "loot" -> appendLog("Loot taken.")
-            "pickup" -> appendLog("Item picked up.")
-            "use" -> appendLog("Used.")
+            "death", "boss_down", "loot", "pickup", "use" -> {
+                // Neo-Nilgiri relays the real death, loot, pickup, and use messages verbatim.
+            }
             else -> event.message?.let(::appendLog)
         }
     }
@@ -615,12 +615,17 @@ class RaidSession(
 
     private fun pullSandbox() {
         val engine = sandbox ?: return
-        _state.update { it.copy(world = engine.world, logLines = engine.log.takeLast(3)) }
+        _state.update { it.copy(world = engine.world, logLines = engine.log.takeLast(MAX_LOG_LINES)) }
     }
 
     private fun appendLog(line: String) {
+        val parts = line.replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .split('\n')
+            .filter { it.isNotBlank() }
+        if (parts.isEmpty()) return
         _state.update {
-            val next = (it.logLines + line).takeLast(3)
+            val next = (it.logLines + parts).takeLast(MAX_LOG_LINES)
             it.copy(logLines = next)
         }
     }
