@@ -25,6 +25,7 @@ import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
 import net.nilgiri.imclient.raid.RaidCameraMode
+import net.nilgiri.imclient.raid.RaidPlayMode
 import net.nilgiri.imclient.raid.RaidCharacterAnimator
 import net.nilgiri.imclient.raid.RaidCharacterModel
 import net.nilgiri.imclient.raid.RaidCharacterModels
@@ -93,6 +94,9 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         /** World height of a nameplate after scaling the unit 1×1 billboard quad. */
         const val LABEL_WORLD_HEIGHT = 3.8f
         const val LABEL_CLEARANCE = 0.45f
+        /** Temporary sandbox-only toggle: draw the old cylinder/cone beside each character to compare heights. */
+        const val SHOW_SANDBOX_HEIGHT_REFERENCE = true
+        private const val SANDBOX_HEIGHT_REF_GAP = 1.75f
 
         init {
             RaidFilamentNative.ensureLoaded()
@@ -407,35 +411,49 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             visual.body = addMesh(mesh, visual.bodyInstance, if (mesh.frontIndexCount > 0) visual.frontInstance else null)
             visual.meshKey = key
         }
-        val color = bodyColor(entity)
-        visual.bodyInstance.setParameter("baseColor", color[0], color[1], color[2])
-        visual.bodyInstance.setParameter("roughness", 0.55f)
-        visual.bodyInstance.setParameter("metallic", 0.05f)
-        visual.frontInstance.setParameter("baseColor", 1f, 0.92f, 0.15f)
-        visual.frontInstance.setParameter("roughness", 0.4f)
-        visual.frontInstance.setParameter("metallic", 0.0f)
-
         // rotationY maps local +X to (cos(yaw), 0, -sin(yaw)). Negate facing so
         // the yellow front lands on world (cos(facing), 0, +sin(facing)).
         val yaw = -entity.facing.toFloat()
         val root = translation(entity.x.toFloat(), entity.y.toFloat(), entity.z.toFloat()) * rotationY(yaw)
         val fallen = entity.isFallen && (entity.kind == RaidEntityKind.player || entity.kind == RaidEntityKind.mob || entity.kind == RaidEntityKind.corpse)
-        val bodyPose = if (fallen) {
-            translation(0f, entity.radius.toFloat(), 0f) * rotationZ((Math.PI / 2).toFloat())
-        } else {
-            translation(0f, (entity.height / 2).toFloat(), 0f)
-        }
         val modeled = ensureCharacter(visual, entity, state)
         val character = visual.character
-        if (modeled && character != null) {
-            updateCharacter(visual, character, entity, world, state, root)
+        val hasCharacter = modeled && character != null
+        if (hasCharacter) {
+            updateCharacter(visual, character!!, entity, world, state, root)
+        }
+        val showHeightRef = SHOW_SANDBOX_HEIGHT_REFERENCE &&
+            state.mode == RaidPlayMode.sandbox &&
+            hasCharacter &&
+            !fallen &&
+            (entity.kind == RaidEntityKind.player || entity.kind == RaidEntityKind.mob)
+        if (showHeightRef) {
+            visual.bodyInstance.setParameter("baseColor", 0.55f, 0.55f, 0.55f)
+            visual.bodyInstance.setParameter("roughness", 0.85f)
+            visual.bodyInstance.setParameter("metallic", 0.0f)
+            visual.frontInstance.setParameter("baseColor", 0.55f, 0.55f, 0.55f)
+            visual.frontInstance.setParameter("roughness", 0.85f)
+            visual.frontInstance.setParameter("metallic", 0.0f)
+        } else {
+            val color = bodyColor(entity)
+            visual.bodyInstance.setParameter("baseColor", color[0], color[1], color[2])
+            visual.bodyInstance.setParameter("roughness", 0.55f)
+            visual.bodyInstance.setParameter("metallic", 0.05f)
+            visual.frontInstance.setParameter("baseColor", 1f, 0.92f, 0.15f)
+            visual.frontInstance.setParameter("roughness", 0.4f)
+            visual.frontInstance.setParameter("metallic", 0.0f)
+        }
+        val bodyPose = when {
+            showHeightRef -> translation(0f, (entity.height / 2).toFloat(), entity.radius.toFloat() + SANDBOX_HEIGHT_REF_GAP)
+            fallen -> translation(0f, entity.radius.toFloat(), 0f) * rotationZ((Math.PI / 2).toFloat())
+            else -> translation(0f, (entity.height / 2).toFloat(), 0f)
         }
         setTransform(visual.body, root * bodyPose)
 
         val hideSelf = entity.kind == RaidEntityKind.player &&
             entity.id == world.selfId &&
             state.cameraMode == RaidCameraMode.firstPerson
-        setVisible(visual.body, !hideSelf && !(modeled && character != null))
+        setVisible(visual.body, !hideSelf && (!hasCharacter || showHeightRef))
         if (!(modeled && character != null) && visual.wedge != 0) setVisible(visual.wedge, false)
 
         val flashing = world.isAttackFlashing(entity.id, now)

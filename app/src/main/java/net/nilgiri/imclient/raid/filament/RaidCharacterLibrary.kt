@@ -62,6 +62,7 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
     private var assetLoader: AssetLoader? = null
     private var resourceLoader: ResourceLoader? = null
     private val assets = mutableMapOf<RaidCharacterModel, FilamentAsset>()
+    private val spareInstances = mutableMapOf<RaidCharacterModel, FilamentInstance>()
     private val failed = mutableSetOf<RaidCharacterModel>()
     private val buffers = mutableListOf<ByteBuffer>()
     private var initialized = false
@@ -92,9 +93,19 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
             buffer.rewind()
             buffers += buffer
             val loader = assetLoader ?: error("no asset loader")
-            val created = loader.createInstancedAsset(buffer, emptyArray<FilamentInstance>())
+            // Allocate 1 initial instance before loadResources(): gltfio only registers
+            // texture bindings (baseColorMap, normalMap, specularMap) when material
+            // instances are created. With 0 instances, asset.mTextures stays empty,
+            // loadResources() decodes 0 textures, and later createInstance() calls
+            // render pure black.
+            val initial = arrayOfNulls<FilamentInstance>(1)
+            val created = loader.createInstancedAsset(buffer, initial)
                 ?: error("createInstancedAsset failed for ${model.assetPath}")
             resourceLoader?.loadResources(created)
+            initial[0]?.let { first ->
+                spareInstances[model] = first
+                logTexturesOnce(model, first)
+            }
             assets[model] = created
             created
         } catch (t: Throwable) {
@@ -107,7 +118,9 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
     fun createInstance(model: RaidCharacterModel): RaidCharacterInstance? {
         val asset = asset(model) ?: return null
         return try {
-            val instance = assetLoader?.createInstance(asset) ?: return null
+            val instance = spareInstances.remove(model)
+                ?: assetLoader?.createInstance(asset)
+                ?: return null
             val result = RaidCharacterInstance(model, asset, instance)
             val animator = instance.animator
             for (i in 0 until animator.animationCount) {
@@ -117,7 +130,7 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
             }
             result.feetY = model.feetYMeters
             result.height = model.heightMeters
-            brightenMaterials(instance)
+            tuneMaterials(instance)
             animator.applyAnimation(result.clipIndex["Idle"] ?: 0, 0f)
             animator.updateBoneMatrices()
             result
@@ -128,23 +141,26 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
     }
 
     /**
-     * The raid view renders with post-processing off, so there is no tone mapping or sRGB encode,
-     * and the scene IBL has no reflection cubemap. The dark Mixamo albedo (metallic 0.5 on the
-     * Paladin and generic NPC) came out nearly black. Make the characters dielectric and lift
-     * their base color so the texture reads, without changing the scene lights.
+     * The raid scene's IndirectLight uses SH diffuse irradiance with no reflection cubemap,
+     * so metallic materials reflect black. Make the Mixamo character materials dielectric so
+     * their diffuse textures keep full reflectance under the scene's sun, fill, and IBL.
      */
-    private fun brightenMaterials(instance: FilamentInstance) {
+    private fun tuneMaterials(instance: FilamentInstance) {
         for (mi in instance.materialInstances) {
             try {
                 if (mi.material.hasParameter("metallicFactor")) mi.setParameter("metallicFactor", 0f)
-                if (mi.material.hasParameter("roughnessFactor")) mi.setParameter("roughnessFactor", 0.85f)
-                if (mi.material.hasParameter("baseColorFactor")) {
-                    mi.setParameter("baseColorFactor", COLOR_LIFT, COLOR_LIFT, COLOR_LIFT, 1f)
-                }
             } catch (t: Throwable) {
                 Log.w(TAG, "Could not adjust character material", t)
             }
         }
+    }
+
+    private fun logTexturesOnce(model: RaidCharacterModel, instance: FilamentInstance) {
+        val summary = instance.materialInstances.joinToString { mi ->
+            val mat = mi.material
+            "mat=${mat.name}(baseColorMap=${mat.hasParameter("baseColorMap")},normalMap=${mat.hasParameter("normalMap")})"
+        }
+        Log.i(TAG, "Loaded $model: ${instance.materialInstances.size} material(s) [$summary]")
     }
 
     fun addToScene(scene: Scene, character: RaidCharacterInstance) {
@@ -165,6 +181,7 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
             assets.values.forEach { loader.destroyAsset(it) }
         }
         assets.clear()
+        spareInstances.clear()
         resourceLoader?.destroy()
         assetLoader?.destroy()
         materials?.destroy()
@@ -176,7 +193,5 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
 
     companion object {
         private const val TAG = "RaidCharacters"
-        /** Linear multiplier on the glTF base color; compensates for the missing tone mapping. */
-        private const val COLOR_LIFT = 2.6f
     }
 }
