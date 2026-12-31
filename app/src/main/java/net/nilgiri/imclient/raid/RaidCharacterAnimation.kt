@@ -259,3 +259,171 @@ class RaidCharacterAnimator(private val random: Random = Random.Default) {
         const val CROSSFADE_SECONDS = 0.18f
     }
 }
+
+
+/**
+ * Interpolated position and smoothed locomotion sampled at render rate (60 Hz)
+ * from discrete authoritative updates (e.g. 25 Hz live server ticks).
+ */
+data class RaidSmoothedMotion(
+    val x: Double,
+    val z: Double,
+    val locomotion: RaidLocomotion,
+    val speed: Double,
+)
+
+/**
+ * Pure, rendering-free live position interpolator and velocity smoother.
+ * Smooths 25 Hz server positions across 60 Hz frames and measures speed over
+ * the actual server-sample interval so walk playback stays at normal speed.
+ */
+class RaidEntityMotionSmoother {
+    private data class Entry(
+        var prevX: Double,
+        var prevZ: Double,
+        var targetX: Double,
+        var targetZ: Double,
+        var segmentStart: Double,
+        var duration: Double,
+        var lastMoveAt: Double?,
+        var speed: Double,
+        var locomotion: RaidLocomotion,
+        var lastIngestAt: Double,
+    )
+
+    private val entries = mutableMapOf<String, Entry>()
+
+    fun remove(id: String) {
+        entries.remove(id)
+    }
+
+    fun removeAll() {
+        entries.clear()
+    }
+
+    fun ingest(
+        id: String,
+        x: Double,
+        z: Double,
+        facing: Double,
+        now: Double,
+        tickInterval: Double,
+        interpolate: Boolean,
+    ) {
+        val clampedInterval = tickInterval.coerceAtLeast(0.01)
+        val entry = entries[id]
+        if (entry == null) {
+            entries[id] = Entry(
+                prevX = x, prevZ = z,
+                targetX = x, targetZ = z,
+                segmentStart = now,
+                duration = clampedInterval,
+                lastMoveAt = null,
+                speed = 0.0,
+                locomotion = RaidLocomotion.still,
+                lastIngestAt = now,
+            )
+            return
+        }
+
+        val dx = x - entry.targetX
+        val dz = z - entry.targetZ
+        val dist = kotlin.math.hypot(dx, dz)
+
+        if (dist >= 20.0) {
+            entry.prevX = x
+            entry.prevZ = z
+            entry.targetX = x
+            entry.targetZ = z
+            entry.segmentStart = now
+            entry.duration = clampedInterval
+            entry.lastMoveAt = null
+            entry.speed = 0.0
+            entry.locomotion = RaidLocomotion.still
+            entry.lastIngestAt = now
+            return
+        }
+
+        if (!interpolate) {
+            val dt = now - entry.lastIngestAt
+            if (dt > 1e-4) {
+                val loco = RaidLocomotionDetector.detect(dx, dz, dt, facing)
+                if (loco != RaidLocomotion.still) {
+                    entry.locomotion = loco
+                    entry.speed = dist / dt
+                    entry.lastMoveAt = now
+                } else {
+                    entry.locomotion = RaidLocomotion.still
+                    entry.speed = 0.0
+                }
+            }
+            entry.prevX = x
+            entry.prevZ = z
+            entry.targetX = x
+            entry.targetZ = z
+            entry.segmentStart = now
+            entry.duration = clampedInterval
+            entry.lastIngestAt = now
+            return
+        }
+
+        if (dist > 1e-4) {
+            val (curX, curZ) = interpolatedPosition(entry, now)
+            val lastMove = entry.lastMoveAt
+            val sampleDt = if (lastMove != null) {
+                (now - lastMove).coerceIn(clampedInterval * 0.5, 0.25)
+            } else {
+                clampedInterval
+            }
+            entry.prevX = curX
+            entry.prevZ = curZ
+            entry.targetX = x
+            entry.targetZ = z
+            entry.segmentStart = now
+            entry.duration = clampedInterval
+            entry.speed = dist / sampleDt
+            val loco = RaidLocomotionDetector.detect(dx, dz, sampleDt, facing)
+            entry.locomotion = if (loco != RaidLocomotion.still) loco else RaidLocomotion.walk
+            entry.lastMoveAt = now
+        }
+        entry.lastIngestAt = now
+    }
+
+    fun sample(
+        id: String,
+        fallbackX: Double,
+        fallbackZ: Double,
+        animState: RaidAnimState,
+        isFallen: Boolean,
+        now: Double,
+        tickInterval: Double,
+        interpolate: Boolean,
+        referenceSpeed: Double = RaidMath.walkSpeed,
+    ): RaidSmoothedMotion {
+        val entry = entries[id] ?: return RaidSmoothedMotion(fallbackX, fallbackZ, RaidLocomotion.still, 0.0)
+        val (x, z) = if (interpolate) interpolatedPosition(entry, now) else (entry.targetX to entry.targetZ)
+        if (isFallen) {
+            return RaidSmoothedMotion(x, z, RaidLocomotion.still, 0.0)
+        }
+        if (!interpolate) {
+            return RaidSmoothedMotion(x, z, entry.locomotion, entry.speed)
+        }
+        val hold = (tickInterval * 2.5).coerceAtLeast(0.12)
+        val lastMove = entry.lastMoveAt
+        val withinHold = lastMove != null && (now - lastMove) <= hold
+        if (withinHold && entry.speed > 0.5 && entry.locomotion != RaidLocomotion.still) {
+            return RaidSmoothedMotion(x, z, entry.locomotion, entry.speed)
+        }
+        if (animState == RaidAnimState.walk) {
+            return RaidSmoothedMotion(x, z, RaidLocomotion.walk, referenceSpeed)
+        }
+        return RaidSmoothedMotion(x, z, RaidLocomotion.still, 0.0)
+    }
+
+    private fun interpolatedPosition(entry: Entry, now: Double): Pair<Double, Double> {
+        if (entry.duration <= 1e-6) return entry.targetX to entry.targetZ
+        val t = ((now - entry.segmentStart) / entry.duration).coerceIn(0.0, 1.0)
+        return (entry.prevX + (entry.targetX - entry.prevX) * t) to
+            (entry.prevZ + (entry.targetZ - entry.prevZ) * t)
+    }
+}

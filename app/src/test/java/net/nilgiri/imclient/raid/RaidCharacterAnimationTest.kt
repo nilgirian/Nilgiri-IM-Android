@@ -180,4 +180,40 @@ class RaidCharacterAnimationTest {
             assertEquals(0f, RaidCharacterModels.deathLift(RaidCharacterModel.paladin, held, 3f, 0f), 1e-4f)
         }
     }
+
+    @Test
+    fun liveMotionSmootherInterpolatesBetween25HzTicksAtNormalSpeed() {
+        val smoother = RaidEntityMotionSmoother()
+        val animator = RaidCharacterAnimator(Random(5))
+        val tickInterval = 1.0 / 25.0
+        val renderDt = 1.0 / 60.0
+        val walkSpeed = RaidMath.walkSpeed
+
+        smoother.ingest("p1", 10.0, 250.0, 0.0, 0.0, tickInterval, interpolate = true)
+        var serverX = 10.0
+        var nextServerTick = tickInterval
+        var prevRenderX = 10.0
+        for (frame in 1..36) {
+            val now = frame * renderDt
+            if (now + 1e-9 >= nextServerTick) {
+                serverX += walkSpeed * tickInterval
+                nextServerTick += tickInterval
+            }
+            smoother.ingest("p1", serverX, 250.0, 0.0, now, tickInterval, interpolate = true)
+            val motion = smoother.sample("p1", serverX, 250.0, RaidAnimState.walk, false, now, tickInterval, interpolate = true)
+            assertTrue(motion.x >= prevRenderX - 1e-6)
+            prevRenderX = motion.x
+            val pose = animator.advance(renderDt.toFloat(), motion.locomotion, motion.speed, walkSpeed, durationOf)
+            if (frame >= 4) {
+                assertEquals(RaidLocomotion.walk, motion.locomotion)
+                assertEquals(RaidClipAction.walk, pose.action)
+                assertEquals(walkSpeed, motion.speed, walkSpeed * 0.35)
+            }
+        }
+        val stopAt = 36 * renderDt + 0.20
+        smoother.ingest("p1", serverX, 250.0, 0.0, stopAt, tickInterval, interpolate = true)
+        val stopped = smoother.sample("p1", serverX, 250.0, RaidAnimState.idle, false, stopAt, tickInterval, interpolate = true)
+        assertEquals(RaidLocomotion.still, stopped.locomotion)
+        assertEquals(serverX, stopped.x, 1e-6)
+    }
 }

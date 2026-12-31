@@ -27,6 +27,7 @@ import com.google.android.filament.android.UiHelper
 import net.nilgiri.imclient.raid.RaidCameraMode
 import net.nilgiri.imclient.raid.RaidPlayMode
 import net.nilgiri.imclient.raid.RaidCharacterAnimator
+import net.nilgiri.imclient.raid.RaidEntityMotionSmoother
 import net.nilgiri.imclient.raid.RaidCharacterModel
 import net.nilgiri.imclient.raid.RaidCharacterModels
 import net.nilgiri.imclient.raid.RaidLocomotion
@@ -73,6 +74,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     private val gpuMeshes = mutableListOf<GpuMesh>()
     private val entities = mutableMapOf<String, EntityVisual>()
+    private val motionSmoother = RaidEntityMotionSmoother()
     private var floorEntity = 0
     private var wallEntities = mutableMapOf<RaidPerimeterWall, Int>()
     private var wallFadeInstances = mutableMapOf<RaidPerimeterWall, MaterialInstance>()
@@ -207,6 +209,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val gone = entities.keys.filter { it !in seen }
         for (id in gone) {
             entities.remove(id)?.let { destroyVisual(it) }
+            motionSmoother.remove(id)
         }
         val targeted = world.targetedId?.let { world.entity(it) }
         if (targeted != null) {
@@ -429,8 +432,18 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         }
         // rotationY maps local +X to (cos(yaw), 0, -sin(yaw)). Negate facing so
         // the yellow front lands on world (cos(facing), 0, +sin(facing)).
+        val nowSec = System.nanoTime() / 1e9
+        val tickInterval = 1.0 / world.tickHz.coerceAtLeast(1.0)
+        val interpolate = state.mode == RaidPlayMode.live
+        motionSmoother.ingest(entity.id, entity.x, entity.z, entity.facing, nowSec, tickInterval, interpolate)
+        val motion = motionSmoother.sample(
+            entity.id, entity.x, entity.z, entity.animState, entity.isFallen, nowSec, tickInterval, interpolate,
+            referenceSpeed = if (entity.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed,
+        )
+        visual.locomotion = motion.locomotion
+        visual.locomotionSpeed = motion.speed
         val yaw = -entity.facing.toFloat()
-        val root = translation(entity.x.toFloat(), entity.y.toFloat(), entity.z.toFloat()) * rotationY(yaw)
+        val root = translation(motion.x.toFloat(), entity.y.toFloat(), motion.z.toFloat()) * rotationY(yaw)
         val fallen = entity.isFallen && (entity.kind == RaidEntityKind.player || entity.kind == RaidEntityKind.mob || entity.kind == RaidEntityKind.corpse)
         val modeled = ensureCharacter(visual, entity, state)
         val character = visual.character
@@ -567,6 +580,12 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     private fun updateCamera(state: RaidUiState) {
         val player = state.world.selfPlayer ?: return
+        val nowSec = System.nanoTime() / 1e9
+        val tickInterval = 1.0 / state.world.tickHz.coerceAtLeast(1.0)
+        val pMotion = motionSmoother.sample(
+            player.id, player.x, player.z, player.animState, player.isFallen,
+            nowSec, tickInterval, interpolate = state.mode == RaidPlayMode.live,
+        )
         applyProjection(state)
         val first = state.cameraMode == RaidCameraMode.firstPerson
         val transform: FloatArray
@@ -575,15 +594,15 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         if (first) {
             val eyeHeight = firstPersonEyeHeight(player)
             val look = RaidMath.firstPersonLookTarget(
-                player.x, player.z, player.facing,
+                pMotion.x, pMotion.z, player.facing,
                 state.firstPersonCamera.yaw,
                 state.firstPersonCamera.pitch,
                 eyeHeight = eyeHeight,
             )
-            camX = player.x
-            camZ = player.z
+            camX = pMotion.x
+            camZ = pMotion.z
             transform = RaidMath.makeLevelCameraTransform(
-                player.x.toFloat(), eyeHeight.toFloat(), player.z.toFloat(),
+                pMotion.x.toFloat(), eyeHeight.toFloat(), pMotion.z.toFloat(),
                 look.first.toFloat(), look.second.toFloat(), look.third.toFloat(),
             )
         } else {
@@ -897,31 +916,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         setTransform(visual.wedge, root * translation(0f, 0.06f, 0f))
         setVisible(visual.wedge, !hideSelf && !entity.isFallen)
 
-        // Movement since the previous state sample.
-        val nowNanos = System.nanoTime()
-        if (!visual.lastX.isNaN() && visual.lastSampleNanos != 0L) {
-            val dt = (nowNanos - visual.lastSampleNanos) / 1e9
-            val dx = entity.x - visual.lastX
-            val dz = entity.z - visual.lastZ
-            if (dt > 0.004) {
-                val loco = RaidLocomotionDetector.detect(dx, dz, dt, entity.facing)
-                if (loco != RaidLocomotion.still) {
-                    visual.locomotion = loco
-                    visual.locomotionSpeed = kotlin.math.hypot(dx, dz) / dt
-                    visual.lastMoveNanos = nowNanos
-                } else if (nowNanos - visual.lastMoveNanos > 120_000_000L) {
-                    visual.locomotion = RaidLocomotion.still
-                    visual.locomotionSpeed = 0.0
-                }
-                visual.lastX = entity.x
-                visual.lastZ = entity.z
-                visual.lastSampleNanos = nowNanos
-            }
-        } else {
-            visual.lastX = entity.x
-            visual.lastZ = entity.z
-            visual.lastSampleNanos = nowNanos
-        }
+        // Locomotion & interpolated position are supplied by motionSmoother.
 
         val melee = world.meleeSerial[entity.id] ?: 0
         val cast = world.castSerial[entity.id] ?: 0
@@ -951,14 +946,28 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     private fun animateCharacters(dt: Float) {
         val state = latest ?: return
-        val nowNanos = System.nanoTime()
+        val nowSec = System.nanoTime() / 1e9
+        val tickInterval = 1.0 / state.world.tickHz.coerceAtLeast(1.0)
+        val interpolate = state.mode == RaidPlayMode.live
         for (visual in entities.values) {
-            val character = visual.character ?: continue
-            if (nowNanos - visual.lastMoveNanos > 120_000_000L) {
-                visual.locomotion = RaidLocomotion.still
-            }
             val entity = state.world.entity(visual.id)
             val reference = if (entity?.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed
+            if (interpolate && entity != null) {
+                val motion = motionSmoother.sample(
+                    entity.id, entity.x, entity.z, entity.animState, entity.isFallen,
+                    nowSec, tickInterval, interpolate = true, referenceSpeed = reference,
+                )
+                visual.locomotion = motion.locomotion
+                visual.locomotionSpeed = motion.speed
+                val root = translation(motion.x.toFloat(), entity.y.toFloat(), motion.z.toFloat()) * rotationY(-entity.facing.toFloat())
+                visual.characterRoot = root
+                val character = visual.character
+                if (character != null) {
+                    placeCharacter(visual, character)
+                    setTransform(visual.wedge, root * translation(0f, 0.06f, 0f))
+                }
+            }
+            val character = visual.character ?: continue
             val pose = visual.animator.advance(
                 dt, visual.locomotion, visual.locomotionSpeed, reference, character::durationOf,
             )
@@ -970,6 +979,10 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
                 visual.deathLift = lift
                 placeCharacter(visual, character)
             }
+        }
+        if (interpolate) {
+            updateCamera(state)
+            updateNameplateShadows(state)
         }
     }
 
