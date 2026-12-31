@@ -368,7 +368,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         floorEntity = addMesh(RaidMeshes.plane(mapLength.toFloat(), mapWidth.toFloat()), floorMat)
         setTransform(floorEntity, translation((mapLength / 2).toFloat(), 0f, (mapWidth / 2).toFloat()))
 
-        val wallHeight = world.map.heightCap.toFloat()
+        val wallHeight = RaidMath.perimeterWallHeight.toFloat()
         addWall(RaidPerimeterWall.SOUTH, mapLength.toFloat() + 2f, wallHeight, 1f, mapLength, (mapLength / 2).toFloat(), -0.5f)
         addWall(RaidPerimeterWall.NORTH, mapLength.toFloat() + 2f, wallHeight, 1f, mapLength, (mapLength / 2).toFloat(), mapWidth.toFloat() + 0.5f)
         addWall(RaidPerimeterWall.WEST, 1f, wallHeight, mapWidth.toFloat() + 2f, mapWidth, -0.5f, (mapWidth / 2).toFloat())
@@ -599,7 +599,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             )
         }
         camera.setModelMatrix(transform)
-        updateWallOcclusion(camX, camZ, player.x, player.z, first, state.world)
+        updateWallOcclusion(camX, camZ, player.x, player.z, first, state.world, transform[13].toDouble())
         lastCameraTransform = transform
     }
 
@@ -622,11 +622,12 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         playerZ: Double,
         firstPerson: Boolean,
         world: RaidWorld,
+        cameraY: Double,
     ) {
         for (wall in RaidPerimeterWall.entries) {
             val entity = wallEntities[wall] ?: continue
             val fade = !firstPerson && RaidMath.perimeterWallOccludesPlayer(
-                wall, cameraX, cameraZ, playerX, playerZ, world.map.length, world.map.width,
+                wall, cameraX, cameraZ, playerX, playerZ, world.map.length, world.map.width, cameraY = cameraY,
             )
             val instance = if (fade) wallFadeInstances[wall] else wallOpaqueInstances[wall]
             if (instance != null) {

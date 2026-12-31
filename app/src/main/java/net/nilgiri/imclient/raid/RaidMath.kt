@@ -26,6 +26,8 @@ object RaidMath {
     const val meleeReach = 3.0
     const val aoeRadius = 25.0
     const val heightCap = 50.0
+    /** Visual height of the four perimeter walls, feet. Independent of the map height cap. */
+    const val perimeterWallHeight = 15.0
     const val defaultMapLength = 1000.0
     const val defaultMapWidth = 500.0
     const val defaultTickHz = 25.0
@@ -64,8 +66,8 @@ object RaidMath {
     const val firstPersonPitchMin = -0.65
     const val firstPersonPitchMax = 0.65
     const val thirdPersonTargetY = 3.0
-    /** Default hemisphere radius at `zoom = 1`. `R = 97 / sin(π/4) ≈ 137.1787 ft`. */
-    val defaultThirdPersonRadius = 97.0 / sin(PI / 4)
+    /** Default hemisphere radius at `zoom = 1`. `R = 47 / sin(π/4) ≈ 66.4680 ft`, 50 ft high and 47 ft back. */
+    val defaultThirdPersonRadius = (50.0 - thirdPersonTargetY) / sin(PI / 4)
     val thirdPersonHemisphereRadius = defaultThirdPersonRadius
     const val thirdPersonRadiusMin = 20.0
     const val thirdPersonRadiusMax = 248.0
@@ -520,11 +522,34 @@ object RaidMath {
         mapLength: Double = defaultMapLength,
         mapWidth: Double = defaultMapWidth,
         margin: Double = wallOcclusionMargin,
-    ): Boolean = when (wall) {
-        RaidPerimeterWall.WEST -> cameraX < margin && playerX >= 0
-        RaidPerimeterWall.EAST -> cameraX > mapLength - margin && playerX <= mapLength
-        RaidPerimeterWall.SOUTH -> cameraZ < margin && playerZ >= 0
-        RaidPerimeterWall.NORTH -> cameraZ > mapWidth - margin && playerZ <= mapWidth
+        cameraY: Double? = null,
+        wallHeight: Double = perimeterWallHeight,
+    ): Boolean {
+        val crosses = when (wall) {
+            RaidPerimeterWall.WEST -> cameraX < margin && playerX >= 0
+            RaidPerimeterWall.EAST -> cameraX > mapLength - margin && playerX <= mapLength
+            RaidPerimeterWall.SOUTH -> cameraZ < margin && playerZ >= 0
+            RaidPerimeterWall.NORTH -> cameraZ > mapWidth - margin && playerZ <= mapWidth
+        }
+        if (!crosses) return false
+        if (cameraY == null || !cameraY.isFinite()) return true
+        val cameraOut = when (wall) {
+            RaidPerimeterWall.WEST -> -cameraX
+            RaidPerimeterWall.EAST -> cameraX - mapLength
+            RaidPerimeterWall.SOUTH -> -cameraZ
+            RaidPerimeterWall.NORTH -> cameraZ - mapWidth
+        }
+        val playerOut = when (wall) {
+            RaidPerimeterWall.WEST -> -playerX
+            RaidPerimeterWall.EAST -> playerX - mapLength
+            RaidPerimeterWall.SOUTH -> -playerZ
+            RaidPerimeterWall.NORTH -> playerZ - mapWidth
+        }
+        val span = cameraOut - playerOut
+        if (span <= 1e-9) return cameraY <= wallHeight
+        // Check the lowest sight line, from the camera to the player's feet.
+        val t = (-playerOut / span).coerceIn(0.0, 1.0)
+        return cameraY * t <= wallHeight
     }
 
     fun firstPersonHorizontalFOV(zoom: Double): Double = clamp(

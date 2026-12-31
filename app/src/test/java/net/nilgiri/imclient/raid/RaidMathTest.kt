@@ -31,10 +31,10 @@ class RaidMathTest {
     @Test
     fun defaultThirdPersonHeightIsAbout100Feet() {
         assertEquals(PI / 4, RaidMath.defaultOrbitPitch, 1e-9)
-        assertEquals(97.0 / sin(PI / 4), RaidMath.defaultThirdPersonRadius, 1e-9)
+        assertEquals(47.0 / sin(PI / 4), RaidMath.defaultThirdPersonRadius, 1e-9)
         val pose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.defaultOrbitPitch, 1.0)
-        assertEquals(100.0, pose.y, 1e-9)
-        assertEquals(97.0, hypot(pose.x, pose.z), 1e-9)
+        assertEquals(50.0, pose.y, 1e-9)
+        assertEquals(47.0, hypot(pose.x, pose.z), 1e-9)
         assertEquals(20.0, RaidMath.thirdPersonRadius(RaidMath.maxCameraZoom), 1e-9)
         assertEquals(248.0, RaidMath.thirdPersonRadius(RaidMath.minCameraZoom), 1e-9)
         val highestPose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.thirdPersonPitchMax, RaidMath.minCameraZoom)
@@ -164,9 +164,9 @@ class RaidMathTest {
         val hex = RaidMath.hexFloorRepeat(1000.0, 500.0)
         assertEquals(1000.0 / 6.0, hex.first, 1e-9)
         assertEquals(500.0 / (sqrt(3.0) * 6.0), hex.second, 1e-9)
-        val brick = RaidMath.brickWallRepeat(1000.0, 50.0)
+        val brick = RaidMath.brickWallRepeat(1000.0, RaidMath.perimeterWallHeight)
         assertEquals(1000.0 / 4.0, brick.first, 1e-9)
-        assertEquals(50.0 / 3.0, brick.second, 1e-9)
+        assertEquals(5.0, brick.second, 1e-9)
     }
 
     @Test
@@ -273,5 +273,43 @@ class RaidMathTest {
         assertEquals(0f, rx * fx + ry * fy + rz * fz, 1e-4f)
         assertTrue("camera up must keep a positive world-up component", uy > 0f)
         assertEquals(0f, ry, 1e-4f)
+    }
+
+    @Test
+    fun perimeterWallsAre15FeetAndCameraCanSeeOverThem() {
+        assertEquals(15.0, RaidMath.perimeterWallHeight, 1e-9)
+        assertEquals(50.0, RaidMath.heightCap, 1e-9)
+
+        fun occludes(wall: RaidPerimeterWall, near: Boolean): Boolean {
+            val inside = if (near) 2.0 else 40.0
+            var cx = 500.0
+            var cz = 250.0
+            var px = 500.0
+            var pz = 250.0
+            when (wall) {
+                RaidPerimeterWall.WEST -> { cx = -10.0; px = inside }
+                RaidPerimeterWall.EAST -> { cx = 1010.0; px = 1000.0 - inside }
+                RaidPerimeterWall.SOUTH -> { cz = -10.0; pz = inside }
+                RaidPerimeterWall.NORTH -> { cz = 510.0; pz = 500.0 - inside }
+            }
+            return RaidMath.perimeterWallOccludesPlayer(wall, cx, cz, px, pz, cameraY = 50.0)
+        }
+        for (wall in RaidPerimeterWall.entries) {
+            assertTrue(wall.name, occludes(wall, true))
+            assertFalse(wall.name, occludes(wall, false))
+        }
+        // Crossing at 20 ft: above the 15 ft wall, below the old 50 ft wall.
+        assertFalse(RaidMath.perimeterWallOccludesPlayer(RaidPerimeterWall.WEST, -30.0, 250.0, 20.0, 250.0, cameraY = 50.0))
+        assertTrue(RaidMath.perimeterWallOccludesPlayer(RaidPerimeterWall.WEST, -30.0, 250.0, 20.0, 250.0, cameraY = 50.0, wallHeight = 50.0))
+        assertFalse(RaidMath.perimeterWallOccludesPlayer(RaidPerimeterWall.WEST, 8.0, 250.0, 20.0, 250.0, cameraY = 5.0))
+    }
+
+    @Test
+    fun thirdPersonCameraZoomLimitsRemainAbsolute() {
+        assertEquals(248.0, RaidMath.thirdPersonRadius(RaidMath.clampZoom(0.0001)), 1e-9)
+        assertEquals(20.0, RaidMath.thirdPersonRadius(RaidMath.clampZoom(1000.0)), 1e-9)
+        val pose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.defaultOrbitPitch, RaidMath.defaultZoom)
+        assertEquals(50.0, pose.y, 1e-9)
+        assertEquals(PI / 4, kotlin.math.atan2(pose.y - 3.0, hypot(pose.x, pose.z)), 1e-9)
     }
 }
