@@ -216,4 +216,61 @@ class RaidCharacterAnimationTest {
         assertEquals(RaidLocomotion.still, stopped.locomotion)
         assertEquals(serverX, stopped.x, 1e-6)
     }
+
+    @Test
+    fun liveMotionSmootherWithJittery25HzTicksIsMonotonicAndBlendsCorrections() {
+        val smoother = RaidEntityMotionSmoother()
+        val tickInterval = 1.0 / 25.0
+        val renderDt = 1.0 / 60.0
+        val walkSpeed = RaidMath.walkSpeed
+        val dirX = kotlin.math.cos(0.6)
+        val dirZ = kotlin.math.sin(0.6)
+
+        val arrivalGaps = doubleArrayOf(
+            0.028, 0.052, 0.034, 0.048, 0.025, 0.056, 0.040, 0.033, 0.049, 0.036,
+            0.045, 0.031, 0.050, 0.038, 0.042, 0.029, 0.054, 0.037, 0.043, 0.040,
+        )
+        val tickTimes = DoubleArray(arrivalGaps.size)
+        var accum = 0.0
+        for (i in arrivalGaps.indices) {
+            accum += arrivalGaps[i]
+            tickTimes[i] = accum
+        }
+
+        var serverX = 10.0
+        var serverZ = 250.0
+        smoother.ingest("p1", serverX, serverZ, 0.6, 0.0, tickInterval, interpolate = true)
+
+        var nextTickIndex = 0
+        var prevProj = serverX * dirX + serverZ * dirZ
+        val totalFrames = kotlin.math.ceil((accum + 0.05) / renderDt).toInt()
+        for (frame in 1..totalFrames) {
+            val now = frame * renderDt
+            while (nextTickIndex < tickTimes.size && now + 1e-9 >= tickTimes[nextTickIndex]) {
+                serverX += walkSpeed * tickInterval * dirX
+                serverZ += walkSpeed * tickInterval * dirZ
+                smoother.ingest("p1", serverX, serverZ, 0.6, tickTimes[nextTickIndex], tickInterval, interpolate = true)
+                nextTickIndex += 1
+            }
+            val motion = smoother.sample("p1", serverX, serverZ, RaidAnimState.walk, false, now, tickInterval, interpolate = true)
+            val proj = motion.x * dirX + motion.z * dirZ
+            assertTrue("Backward step at frame $frame", proj >= prevProj - 1e-6)
+            prevProj = proj
+        }
+
+        // Small server correction (< 20 ft) blends over the segment instead of snapping in 1 frame.
+        val correctionTime = accum + 0.15
+        val settled = smoother.sample("p1", serverX, serverZ, RaidAnimState.idle, false, correctionTime, tickInterval, interpolate = true)
+        val correctedX = settled.x - 2.0
+        smoother.ingest("p1", correctedX, settled.z, 0.6, correctionTime, tickInterval, interpolate = true)
+        val mid = smoother.sample("p1", correctedX, settled.z, RaidAnimState.idle, false, correctionTime + 0.02, tickInterval, interpolate = true)
+        assertTrue(mid.x < settled.x - 0.1)
+        assertTrue(mid.x > correctedX + 0.1)
+
+        // Teleport / respawn (>= 20 ft) still hard-snaps immediately.
+        val snapTime = correctionTime + 0.10
+        smoother.ingest("p1", correctedX + 25.0, settled.z, 0.6, snapTime, tickInterval, interpolate = true)
+        val snapped = smoother.sample("p1", correctedX + 25.0, settled.z, RaidAnimState.idle, false, snapTime, tickInterval, interpolate = true)
+        assertEquals(correctedX + 25.0, snapped.x, 1e-6)
+    }
 }

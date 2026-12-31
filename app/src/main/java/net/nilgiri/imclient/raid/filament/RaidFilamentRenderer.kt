@@ -211,14 +211,9 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             entities.remove(id)?.let { destroyVisual(it) }
             motionSmoother.remove(id)
         }
-        val targeted = world.targetedId?.let { world.entity(it) }
-        if (targeted != null) {
-            setVisible(targetRing, true)
-            val scale = (max(targeted.radius, 1.0) + 0.6).toFloat()
-            setTransform(targetRing, translation(targeted.x.toFloat(), 0.08f, targeted.z.toFloat()) * scaleMatrix(scale, 1f, scale))
-        } else {
-            setVisible(targetRing, false)
-        }
+        val nowSec = System.nanoTime() / 1e9
+        val tickInterval = 1.0 / world.tickHz.coerceAtLeast(1.0)
+        updateTargetRing(state, nowSec, tickInterval, interpolate = state.mode == RaidPlayMode.live)
         val aoe = world.aoeVisual
         if (aoe != null) {
             setVisible(aoeRing, true)
@@ -515,15 +510,15 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             val shownHeight = if (modeled && visual.character != null) visual.characterHeight else entity.height.toFloat()
             shownHeight + LABEL_CLEARANCE + labelWorldHeight / 2f
         }
-        val labelWorld = translation(entity.x.toFloat(), entity.y.toFloat() + labelY, entity.z.toFloat())
+        val labelWorld = translation(motion.x.toFloat(), entity.y.toFloat() + labelY, motion.z.toFloat())
         setTransform(
             visual.label,
             labelWorld * billboardMatrix() * scaleMatrix(labelWorldHeight * visual.labelAspect, labelWorldHeight, 1f),
         )
         setVisible(visual.label, !hideSelf)
-        visual.labelX = entity.x.toFloat()
+        visual.labelX = motion.x.toFloat()
         visual.labelY = entity.y.toFloat() + labelY
-        visual.labelZ = entity.z.toFloat()
+        visual.labelZ = motion.z.toFloat()
         visual.labelWorldHeight = labelWorldHeight
         visual.labelVisible = !hideSelf
         setVisible(visual.shadow, !hideSelf)
@@ -578,6 +573,22 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         return RaidMath.firstPersonEyeHeight(modelHeight)
     }
 
+    private fun updateTargetRing(state: RaidUiState, nowSec: Double, tickInterval: Double, interpolate: Boolean) {
+        val targeted = state.world.targetedId?.let { state.world.entity(it) }
+        if (targeted != null) {
+            val motion = motionSmoother.sample(
+                targeted.id, targeted.x, targeted.z, targeted.animState, targeted.isFallen,
+                nowSec, tickInterval, interpolate = interpolate,
+                referenceSpeed = if (targeted.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed,
+            )
+            setVisible(targetRing, true)
+            val scale = (max(targeted.radius, 1.0) + 0.6).toFloat()
+            setTransform(targetRing, translation(motion.x.toFloat(), 0.08f, motion.z.toFloat()) * scaleMatrix(scale, 1f, scale))
+        } else {
+            setVisible(targetRing, false)
+        }
+    }
+
     private fun updateCamera(state: RaidUiState) {
         val player = state.world.selfPlayer ?: return
         val nowSec = System.nanoTime() / 1e9
@@ -607,18 +618,18 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             )
         } else {
             val pose = RaidMath.thirdPersonCameraPose(
-                player.x, player.z, player.facing,
+                pMotion.x, pMotion.z, player.facing,
                 state.thirdPersonCamera.yaw, state.thirdPersonCamera.pitch, state.thirdPersonCamera.zoom,
             )
             camX = pose.x
             camZ = pose.z
             transform = RaidMath.makeLevelCameraTransform(
                 pose.x.toFloat(), pose.y.toFloat(), pose.z.toFloat(),
-                player.x.toFloat(), RaidMath.thirdPersonTargetY.toFloat(), player.z.toFloat(),
+                pMotion.x.toFloat(), RaidMath.thirdPersonTargetY.toFloat(), pMotion.z.toFloat(),
             )
         }
         camera.setModelMatrix(transform)
-        updateWallOcclusion(camX, camZ, player.x, player.z, first, state.world, transform[13].toDouble())
+        updateWallOcclusion(camX, camZ, pMotion.x, pMotion.z, first, state.world, transform[13].toDouble())
         lastCameraTransform = transform
     }
 
@@ -961,10 +972,20 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
                 visual.locomotionSpeed = motion.speed
                 val root = translation(motion.x.toFloat(), entity.y.toFloat(), motion.z.toFloat()) * rotationY(-entity.facing.toFloat())
                 visual.characterRoot = root
+                visual.labelX = motion.x.toFloat()
+                visual.labelZ = motion.z.toFloat()
                 val character = visual.character
                 if (character != null) {
                     placeCharacter(visual, character)
                     setTransform(visual.wedge, root * translation(0f, 0.06f, 0f))
+                } else {
+                    val fallen = entity.isFallen && (entity.kind == RaidEntityKind.player || entity.kind == RaidEntityKind.mob || entity.kind == RaidEntityKind.corpse)
+                    val bodyPose = if (fallen) {
+                        translation(0f, entity.radius.toFloat(), 0f) * rotationZ((Math.PI / 2).toFloat())
+                    } else {
+                        translation(0f, (entity.height / 2).toFloat(), 0f)
+                    }
+                    setTransform(visual.body, root * bodyPose)
                 }
             }
             val character = visual.character ?: continue
@@ -981,7 +1002,17 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             }
         }
         if (interpolate) {
+            updateTargetRing(state, nowSec, tickInterval, interpolate = true)
             updateCamera(state)
+            val billboard = billboardMatrix()
+            for (visual in entities.values) {
+                if (!visual.labelVisible) continue
+                val labelWorld = translation(visual.labelX, visual.labelY, visual.labelZ)
+                setTransform(
+                    visual.label,
+                    labelWorld * billboard * scaleMatrix(visual.labelWorldHeight * visual.labelAspect, visual.labelWorldHeight, 1f),
+                )
+            }
             updateNameplateShadows(state)
         }
     }

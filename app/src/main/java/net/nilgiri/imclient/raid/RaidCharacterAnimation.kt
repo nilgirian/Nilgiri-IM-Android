@@ -380,7 +380,8 @@ class RaidEntityMotionSmoother {
             entry.targetX = x
             entry.targetZ = z
             entry.segmentStart = now
-            entry.duration = clampedInterval
+            // Slight buffer (> 1 tick) absorbs network arrival jitter without stalling between 25 Hz ticks.
+            entry.duration = clampedInterval * 1.25
             entry.speed = dist / sampleDt
             val loco = RaidLocomotionDetector.detect(dx, dz, sampleDt, facing)
             entry.locomotion = if (loco != RaidLocomotion.still) loco else RaidLocomotion.walk
