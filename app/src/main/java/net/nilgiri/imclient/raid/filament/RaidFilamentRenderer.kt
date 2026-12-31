@@ -92,7 +92,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
     companion object {
         /** World height of a nameplate after scaling the unit 1×1 billboard quad. */
-        const val LABEL_WORLD_HEIGHT = 3.8f
+        const val LABEL_WORLD_HEIGHT = 3.8f / 4f
         const val LABEL_CLEARANCE = 0.45f
         /** Temporary sandbox-only toggle: draw the old cylinder/cone beside each character to compare heights. */
         const val SHOW_SANDBOX_HEIGHT_REFERENCE = false
@@ -322,7 +322,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val sun = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1.0f, 0.97f, 0.92f)
-            .intensity(80_000f)
+            .intensity(64_000f)
             .direction(0.35f, -0.75f, 0.55f)
             .castShadows(false)
             .build(engine, sun)
@@ -332,7 +332,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val fill = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(0.80f, 0.85f, 0.95f)
-            .intensity(40_000f)
+            .intensity(32_000f)
             .direction(-0.55f, -0.55f, -0.60f)
             .castShadows(false)
             .build(engine, fill)
@@ -340,7 +340,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
 
         val ibl = IndirectLight.Builder()
             .irradiance(1, floatArrayOf(0.80f, 0.82f, 0.86f))
-            .intensity(45_000f)
+            .intensity(36_000f)
             .build(engine)
         scene.indirectLight = ibl
     }

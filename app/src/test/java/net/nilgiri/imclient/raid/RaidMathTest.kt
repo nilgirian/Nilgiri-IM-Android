@@ -36,7 +36,10 @@ class RaidMathTest {
         assertEquals(100.0, pose.y, 1e-9)
         assertEquals(97.0, hypot(pose.x, pose.z), 1e-9)
         assertEquals(20.0, RaidMath.thirdPersonRadius(RaidMath.maxCameraZoom), 1e-9)
-        assertEquals(450.0, RaidMath.thirdPersonRadius(RaidMath.minCameraZoom), 1e-9)
+        assertEquals(248.0, RaidMath.thirdPersonRadius(RaidMath.minCameraZoom), 1e-9)
+        val highestPose = RaidMath.thirdPersonCameraPose(0.0, 0.0, 0.0, 0.0, RaidMath.thirdPersonPitchMax, RaidMath.minCameraZoom)
+        assertTrue(highestPose.y <= 250.0)
+        assertTrue(highestPose.y > 249.0)
     }
 
     @Test
