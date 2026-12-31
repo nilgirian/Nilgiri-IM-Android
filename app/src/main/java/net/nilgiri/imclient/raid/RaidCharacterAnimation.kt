@@ -445,7 +445,7 @@ class RaidEntityMotionSmoother {
  */
 object RaidGait {
     const val MIN_RATE = 0.6f
-    const val MAX_RATE = 2.0f
+    const val MAX_RATE = 3.0f
     /** Time constant (s) of the exponential smoothing applied to the playback rate. */
     const val RATE_SMOOTHING_SECONDS = 0.15f
 

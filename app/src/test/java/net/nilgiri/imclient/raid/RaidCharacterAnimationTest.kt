@@ -280,12 +280,18 @@ class RaidCharacterAnimationTest {
         assertEquals(1.25f, RaidGait.playbackRate(6.0, 4.8), 1e-6f)
         assertEquals(1.5f, RaidGait.playbackRate(6.75, 4.5), 1e-6f)
         assertEquals(0.6f, RaidGait.playbackRate(1.0, 4.5), 1e-6f)
-        assertEquals(2.0f, RaidGait.playbackRate(12.0, 4.5), 1e-6f)
+        assertEquals((12.0 / 4.5).toFloat(), RaidGait.playbackRate(12.0, 4.5), 1e-6f)
+        assertEquals(3.0f, RaidGait.playbackRate(13.5, 4.5), 1e-6f)
+        assertEquals(3.0f, RaidGait.playbackRate(24.0, 4.5), 1e-6f)
         assertEquals(1f, RaidGait.playbackRate(0.0, 4.5), 1e-6f)
         assertEquals(4.5, RaidGait.naturalWalkSpeed(RaidCharacterModel.paladin), 1e-9)
         assertEquals(4.8, RaidGait.naturalWalkSpeed(RaidCharacterModel.arissa), 1e-9)
         assertEquals(4.2, RaidGait.naturalWalkSpeed(RaidCharacterModel.genericNpc), 1e-9)
         assertEquals(8.4, RaidGait.naturalWalkSpeed(RaidCharacterModel.genericNpc, 2f), 1e-6)
+        for (model in listOf(RaidCharacterModel.paladin, RaidCharacterModel.arissa, RaidCharacterModel.genericNpc)) {
+            val natural = RaidGait.naturalWalkSpeed(model)
+            assertEquals(12.0, RaidGait.playbackRate(12.0, natural) * natural, 1e-5)
+        }
     }
 
     @Test
@@ -313,6 +319,9 @@ class RaidCharacterAnimationTest {
         assertEquals((3.0 / natural).toFloat(), a.playbackRate, 0.01f)
 
         repeat(90) { a.advance(dt, RaidLocomotion.walk, 12.0, natural, durationOf) }
-        assertEquals(2.0f, a.playbackRate, 0.01f)
+        assertEquals((12.0 / natural).toFloat(), a.playbackRate, 0.01f)
+
+        repeat(90) { a.advance(dt, RaidLocomotion.walk, 24.0, natural, durationOf) }
+        assertEquals(3.0f, a.playbackRate, 0.01f)
     }
 }
