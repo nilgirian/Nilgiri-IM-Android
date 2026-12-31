@@ -19,10 +19,15 @@ enum class RaidClipAction(val variants: List<String>, val loop: Boolean, val one
 }
 
 /** Which Mixamo model an entity uses, or null to keep the primitive shape. */
-enum class RaidCharacterModel(val assetPath: String) {
-    paladin("raid/characters/male_paladin.glb"),
-    arissa("raid/characters/female_arissa.glb"),
-    genericNpc("raid/characters/generic_npc.glb"),
+/**
+ * [heightMeters] and [feetYMeters] are the skinned bind-pose bounds in glTF meters.
+ * gltfio's asset bounding box is not used: it applies the mesh node transform, and these
+ * skinned meshes sit under an Armature scaled by 0.01, so that box is 100x too small.
+ */
+enum class RaidCharacterModel(val assetPath: String, val heightMeters: Float, val feetYMeters: Float) {
+    paladin("raid/characters/male_paladin.glb", 1.725f, 0f),
+    arissa("raid/characters/female_arissa.glb", 1.790f, -0.003f),
+    genericNpc("raid/characters/generic_npc.glb", 2.383f, 0f),
 }
 
 enum class RaidSex { male, female, unknown }

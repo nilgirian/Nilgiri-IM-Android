@@ -35,15 +35,21 @@ class RaidCharacterInstance(
 
     fun apply(pose: RaidClipPose) {
         val animator = instance.animator
+        val count = animator.animationCount
         val index = clipIndex[pose.clip] ?: return
-        val prev = pose.previousClip?.let { clipIndex[it] }
-        if (prev != null && pose.blend < 1f) {
-            animator.applyAnimation(prev, pose.previousTime)
-            animator.applyCrossFade(index, pose.time, pose.blend)
-        } else {
+        if (index < 0 || index >= count) return
+        val prev = pose.previousClip?.let { clipIndex[it] }?.takeIf { it in 0 until count }
+        try {
+            // gltfio order: applyAnimation gets the current clip (alpha = 1); applyCrossFade gets
+            // the previous clip (alpha = 0). blend runs 0 -> 1 toward the current clip.
             animator.applyAnimation(index, pose.time)
+            if (prev != null && pose.blend < 1f) {
+                animator.applyCrossFade(prev, pose.previousTime, pose.blend)
+            }
+            animator.updateBoneMatrices()
+        } catch (t: Throwable) {
+            Log.w("RaidCharacters", "Animation update failed for $model", t)
         }
-        animator.updateBoneMatrices()
     }
 }
 
@@ -109,17 +115,35 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
                 result.clipIndex[name] = i
                 result.clipDuration[name] = animator.getAnimationDuration(i)
             }
-            val box = asset.boundingBox
-            val center = box.center
-            val half = box.halfExtent
-            result.feetY = center[1] - half[1]
-            result.height = (half[1] * 2f).coerceAtLeast(0.01f)
+            result.feetY = model.feetYMeters
+            result.height = model.heightMeters
+            brightenMaterials(instance)
             animator.applyAnimation(result.clipIndex["Idle"] ?: 0, 0f)
             animator.updateBoneMatrices()
             result
         } catch (t: Throwable) {
             Log.w(TAG, "Could not instance $model", t)
             null
+        }
+    }
+
+    /**
+     * The raid view renders with post-processing off, so there is no tone mapping or sRGB encode,
+     * and the scene IBL has no reflection cubemap. The dark Mixamo albedo (metallic 0.5 on the
+     * Paladin and generic NPC) came out nearly black. Make the characters dielectric and lift
+     * their base color so the texture reads, without changing the scene lights.
+     */
+    private fun brightenMaterials(instance: FilamentInstance) {
+        for (mi in instance.materialInstances) {
+            try {
+                if (mi.material.hasParameter("metallicFactor")) mi.setParameter("metallicFactor", 0f)
+                if (mi.material.hasParameter("roughnessFactor")) mi.setParameter("roughnessFactor", 0.85f)
+                if (mi.material.hasParameter("baseColorFactor")) {
+                    mi.setParameter("baseColorFactor", COLOR_LIFT, COLOR_LIFT, COLOR_LIFT, 1f)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Could not adjust character material", t)
+            }
         }
     }
 
@@ -152,5 +176,7 @@ class RaidCharacterLibrary(private val context: Context, private val engine: Eng
 
     companion object {
         private const val TAG = "RaidCharacters"
+        /** Linear multiplier on the glTF base color; compensates for the missing tone mapping. */
+        private const val COLOR_LIFT = 2.6f
     }
 }

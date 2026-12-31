@@ -246,7 +246,14 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         Choreographer.getInstance().postFrameCallback(this)
         val dt = if (lastFrameNanos == 0L) 0f else ((frameTimeNanos - lastFrameNanos) / 1e9f).coerceIn(0f, 0.1f)
         lastFrameNanos = frameTimeNanos
-        animateCharacters(dt)
+        try {
+            animateCharacters(dt)
+        } catch (t: Throwable) {
+            if (!animationFailureLogged) {
+                animationFailureLogged = true
+                android.util.Log.w("RaidCharacters", "Character animation frame failed", t)
+            }
+        }
         val chain = swapChain ?: return
         if (!uiHelper.isReadyToRender) return
         if (renderer.beginFrame(chain, frameTimeNanos)) {
@@ -880,6 +887,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         if (hp != null) visual.lastHp = hp
         visual.animator.setDead(entity.isFallen)
     }
+
+    private var animationFailureLogged = false
 
     private fun animateCharacters(dt: Float) {
         val state = latest ?: return
