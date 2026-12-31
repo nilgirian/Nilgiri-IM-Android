@@ -90,7 +90,12 @@ fun RaidScreen(
 ) {
     val context = LocalContext.current
     val session = remember(playerName, autoLive, wsUrl, raidId, joinToken) {
-        RaidSession(playerName, autoLive = autoLive)
+        if (!autoLive) RaidLogStore.shared.clear()
+        RaidSession(
+            playerName,
+            autoLive = autoLive,
+            initialRaidId = if (autoLive) raidId else null,
+        )
     }
     val state by session.state.collectAsStateWithLifecycle()
     val menu = remember { ActionMenuStore(context) }
@@ -266,6 +271,16 @@ private fun RaidBottomChrome(state: RaidUiState, session: RaidSession) {
             if (state.logLines.isNotEmpty()) {
                 listState.scrollToItem(state.logLines.lastIndex)
             }
+        }
+        state.connectionStatus?.let { connectionStatus ->
+            Text(
+                text = connectionStatus,
+                color = Color.White,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
         }
         LazyColumn(
             state = listState,

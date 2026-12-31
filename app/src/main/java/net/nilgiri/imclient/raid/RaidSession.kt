@@ -39,6 +39,8 @@ data class RaidCameraState(
 data class RaidUiState(
     val world: RaidWorld,
     val logLines: List<String> = emptyList(),
+    /** Transient connection indicator; never stored in the message backlog. */
+    val connectionStatus: String? = null,
     val mode: RaidPlayMode = RaidPlayMode.sandbox,
     val cameraMode: RaidCameraMode = RaidCameraMode.thirdPerson,
     val thirdPersonCamera: RaidCameraState = RaidCameraState.thirdPersonDefault,
@@ -57,9 +59,68 @@ data class RaidUiState(
 /** Shared raid session for the landscape viewport. Sandbox runs locally; live mode speaks PROTOCOL.md. */
 private const val MAX_LOG_LINES = 50
 
+/** In-memory message backlog retained while the same live raid is parked or its screen is recreated. */
+class RaidLogStore {
+    private var raidId: String? = null
+    private var playerName: String? = null
+    private var lines: List<String> = emptyList()
+    private var initialized = false
+    private var owner: Any? = null
+
+    @Synchronized
+    fun attach(raidId: String?, playerName: String, owner: Any): List<String> {
+        val same = raidId != null && this.raidId == raidId && this.playerName == playerName
+        if (!same) {
+            this.raidId = raidId
+            this.playerName = playerName
+            lines = emptyList()
+            initialized = false
+        }
+        this.owner = owner
+        return lines
+    }
+
+    @Synchronized
+    fun save(lines: List<String>, owner: Any) {
+        if (this.owner === owner) this.lines = lines
+    }
+
+    /** Marks the raid initialized; returns true only for its first initialization. */
+    @Synchronized
+    fun markInitialized(owner: Any): Boolean {
+        if (this.owner !== owner || initialized) return false
+        initialized = true
+        return true
+    }
+
+    @Synchronized
+    fun clear(owner: Any) {
+        if (this.owner !== owner) return
+        clear()
+    }
+
+    @Synchronized
+    fun clear() {
+        raidId = null
+        playerName = null
+        lines = emptyList()
+        initialized = false
+        owner = null
+    }
+
+    @Synchronized
+    fun isOwner(owner: Any): Boolean = this.owner === owner
+
+    companion object {
+        val shared = RaidLogStore()
+    }
+}
+
 class RaidSession(
     val playerName: String,
     private val autoLive: Boolean = false,
+    private val logStore: RaidLogStore = RaidLogStore.shared,
+    initialRaidId: String? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(
@@ -85,11 +146,26 @@ class RaidSession(
     private var lastSentFacing: Double? = null
     var onDismiss: (() -> Unit)? = null
 
+    private val logOwner = Any()
+    private var logRaidId: String? = null
+    private var attachedLog = false
+    @Volatile private var awaitingRaidInit = false
+
     init {
         if (!autoLive) startSandbox()
+        else {
+            if (!initialRaidId.isNullOrBlank()) attachLog(initialRaidId.trim())
+            _state.update {
+                it.copy(connectionStatus = if (it.logLines.isEmpty()) "Connecting…" else "Reconnecting…")
+            }
+        }
     }
 
     fun startSandbox() {
+        if (attachedLog) logStore.clear(logOwner)
+        attachedLog = false
+        logRaidId = null
+        awaitingRaidInit = false
         stopLive()
         val engine = RaidSandboxEngine(playerName)
         engine.onLeave = {
@@ -110,6 +186,7 @@ class RaidSession(
                 logLines = engine.log.takeLast(MAX_LOG_LINES),
                 mode = RaidPlayMode.sandbox,
                 ended = false,
+                connectionStatus = null,
                 status = "Sandbox · Room 1202",
             )
         }
@@ -138,11 +215,14 @@ class RaidSession(
         val resolvedRaidId = (raidId ?: snapshot.liveRaidId).trim().ifEmpty { null }
         val resolvedPlayerId = (playerId ?: snapshot.livePlayerId).trim().ifEmpty { null }
         sandbox = null
+        attachLog(resolvedRaidId)
+        awaitingRaidInit = true
         _state.update {
             it.copy(
                 mode = RaidPlayMode.live,
                 ended = false,
                 status = "Connecting…",
+                connectionStatus = if (it.logLines.isEmpty()) "Connecting…" else "Reconnecting…",
                 liveHost = resolvedUrl,
                 liveRaidId = resolvedRaidId.orEmpty(),
                 liveToken = resolvedToken,
@@ -150,12 +230,10 @@ class RaidSession(
             )
         }
         val client = RaidWebSocketClient()
-        client.onStatus = { line ->
-            _state.update { it.copy(status = line) }
-            appendLog(line)
-        }
+        client.onStatus = { line -> receiveSocketStatus(line) }
         client.onClosed = { reason ->
-            _state.update { it.copy(status = "Disconnected") }
+            awaitingRaidInit = false
+            _state.update { it.copy(status = "Disconnected", connectionStatus = null) }
             appendLog(reason)
             if (autoLive) {
                 stopLive()
@@ -428,7 +506,20 @@ class RaidSession(
                 )
                 steerFacing = world.selfPlayer?.facing ?: 0.0
                 _state.update { it.copy(world = world, status = "Live · room ${message.roomId}") }
-                appendLog("Raid started.")
+                awaitingRaidInit = false
+                _state.update { it.copy(connectionStatus = null) }
+                if (!attachedLog || logRaidId != message.raidId) {
+                    val unboundLines = if (logRaidId == null && attachedLog) _state.value.logLines else emptyList()
+                    attachLog(message.raidId)
+                    if (unboundLines.isNotEmpty()) {
+                        synchronized(this) {
+                            val next = (_state.value.logLines + unboundLines).takeLast(MAX_LOG_LINES)
+                            _state.update { it.copy(logLines = next) }
+                            logStore.save(next, logOwner)
+                        }
+                    }
+                }
+                if (logStore.markInitialized(logOwner)) appendLog("Raid started.")
             }
             is RaidInbound.StateTick -> {
                 _state.update { it.copy(world = it.world.copy(tick = inbound.message.tick)) }
@@ -437,8 +528,10 @@ class RaidSession(
             is RaidInbound.Event -> handleEvent(inbound.message)
             is RaidInbound.Text -> inbound.message.lines.forEach(::appendLog)
             is RaidInbound.RaidEnd -> {
-                _state.update { it.copy(ended = true, status = "Raid ended") }
+                _state.update { it.copy(ended = true, status = "Raid ended", connectionStatus = null) }
                 appendLog("Raid ended (${inbound.message.reason}).")
+                awaitingRaidInit = false
+                logStore.clear(logOwner)
                 stopLive()
                 onDismiss?.invoke()
             }
@@ -647,6 +740,7 @@ class RaidSession(
         _state.update { it.copy(world = engine.world, logLines = engine.log.takeLast(MAX_LOG_LINES)) }
     }
 
+    @Synchronized
     private fun appendLog(line: String) {
         val parts = line.replace("\r\n", "\n")
             .replace('\r', '\n')
@@ -657,6 +751,33 @@ class RaidSession(
             val next = (it.logLines + parts).takeLast(MAX_LOG_LINES)
             it.copy(logLines = next)
         }
+        if (attachedLog) logStore.save(_state.value.logLines, logOwner)
+    }
+
+    @Synchronized
+    private fun attachLog(raidId: String?) {
+        val id = raidId?.takeIf { it.isNotEmpty() }
+        if (attachedLog && logRaidId == id && !_state.value.ended && logStore.isOwner(logOwner)) {
+            logStore.save(_state.value.logLines, logOwner)
+            return
+        }
+        val restored = logStore.attach(id, playerName, logOwner)
+        logRaidId = id
+        attachedLog = true
+        _state.update { it.copy(logLines = restored) }
+    }
+
+    internal fun receiveSocketStatus(line: String) {
+        if (line.startsWith("Connecting to ") || line == "Raid socket open. Authenticating…") {
+            if (awaitingRaidInit) _state.update { it.copy(status = line) }
+            return
+        }
+        _state.update { it.copy(status = line) }
+        appendLog(line)
+    }
+
+    internal fun receiveInboundForTesting(inbound: RaidInbound) {
+        handle(inbound)
     }
 
     private fun nowSeconds(): Double = System.currentTimeMillis() / 1000.0
