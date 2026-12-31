@@ -13,19 +13,54 @@ import kotlin.math.sqrt
 
 class RaidMathTest {
     @Test
-    fun wrapNameplateBreaksNpcShortDescriptionsEveryTwelveCharacters() {
-        assertEquals(listOf("the beastly", "fido"), RaidMath.wrapNameplate("the beastly fido"))
-        assertEquals(listOf("the queen", "spider"), RaidMath.wrapNameplate("the queen spider"))
+    fun wrapNameplateBreaksNpcShortDescriptionsAtWordBoundaries() {
+        assertEquals(listOf("the beastly fido"), RaidMath.wrapNameplate("the beastly fido"))
+        assertEquals(listOf("the queen spider"), RaidMath.wrapNameplate("the queen spider"))
         assertEquals(listOf("a gold coin"), RaidMath.wrapNameplate("a gold coin"))
-        assertEquals(listOf("a marble", "fountain"), RaidMath.wrapNameplate("a marble fountain"))
+        assertEquals(listOf("a marble fountain"), RaidMath.wrapNameplate("a marble fountain"))
         assertEquals(listOf("fido"), RaidMath.wrapNameplate("fido"))
         assertEquals(listOf("twelve chars"), RaidMath.wrapNameplate("twelve chars"))
+        assertEquals(listOf("the beastly fido"), RaidMath.wrapNameplate("  the   beastly   fido  "))
+        assertEquals(listOf("the beastly", "fido"), RaidMath.wrapNameplate("the beastly fido", 12))
+        assertEquals(listOf("a marble", "fountain"), RaidMath.wrapNameplate("a marble fountain", 12))
+    }
+
+    @Test
+    fun wrapNameplateHardBreaksOnlyTokensLongerThanTheLine() {
         val longWord = "abcdefghijklmnopqrstuvwxy"
         assertEquals(25, longWord.length)
         val broken = RaidMath.wrapNameplate(longWord)
-        assertEquals(listOf(12, 12, 1), broken.map { it.length })
-        assertEquals(listOf("abcdefghijkl", "mnopqrstuvwx", "y"), broken)
-        assertEquals(listOf("the beastly", "fido"), RaidMath.wrapNameplate("  the   beastly   fido  "))
+        assertEquals(listOf(22, 3), broken.map { it.length })
+        assertEquals(longWord, broken.joinToString(""))
+        assertEquals(
+            listOf("abcdefghijkl", "mnopqrstuvwx", "y"),
+            RaidMath.wrapNameplate(longWord, 12),
+        )
+    }
+
+    @Test
+    fun wrapNameplateReflowsServerFixedWidthCoinLabel() {
+        // The MUD sends the coin's room description pre-wrapped every 12 characters.
+        val serverLabel = "One miserabl\ne gold coin \nis lying her\ne."
+        val lines = RaidMath.wrapNameplate(serverLabel)
+        assertEquals(listOf("One miserable gold", "coin is lying here."), lines)
+        assertEquals("One miserable gold coin is lying here.", lines.joinToString(" "))
+        assertTrue(lines.all { it.length <= RaidMath.NAMEPLATE_MAX_LINE_LENGTH })
+        // A server newline placed before a space must not double the space.
+        assertEquals(listOf("the beastly fido"), RaidMath.wrapNameplate("the beastly\n fido"))
+        assertEquals("the dungeon boss", RaidMath.undoFixedWidthWrap("the dungeon \nboss"))
+    }
+
+    @Test
+    fun wrapNameplateKeepsExactLengthWordsAndTrailingPunctuation() {
+        val exact = "a".repeat(22)
+        assertEquals(listOf(exact), RaidMath.wrapNameplate(exact))
+        assertEquals(listOf(exact, "b"), RaidMath.wrapNameplate("$exact b"))
+        assertEquals(listOf("b", exact), RaidMath.wrapNameplate("b $exact"))
+        // "Stop, thief!" is 12 characters and fits exactly on a 12-character line.
+        assertEquals(listOf("Stop, thief!", "Run."), RaidMath.wrapNameplate("Stop, thief! Run.", 12))
+        assertEquals(listOf("\"Hello,\" she", "said."), RaidMath.wrapNameplate("\"Hello,\" she said.", 12))
+        assertEquals(listOf("a rusty", "sword lies", "here."), RaidMath.wrapNameplate("a rusty sword lies here.", 12))
     }
 
     @Test

@@ -680,14 +680,26 @@ object RaidMath {
         return angle
     }
 
+    /** Default maximum nameplate line length, in characters. */
+    const val NAMEPLATE_MAX_LINE_LENGTH = 22
+
+    /**
+     * Undo the MUD's fixed-width nameplate wrap (`RaidMessages.wrapEvery`, a newline
+     * inserted after every 12th character, even mid-word). Those newlines are removed
+     * outright, because they were inserted rather than replacing a space, so a split
+     * word is rejoined and a newline placed before a space leaves that single space.
+     */
+    fun undoFixedWidthWrap(text: String): String =
+        text.replace("\r\n", "").replace("\n", "").replace("\r", "")
+
     /**
      * Wrap a nameplate string into lines of at most [maxLineLength] characters.
-     * Breaks at word boundaries when possible, and hard-breaks any single token
-     * longer than [maxLineLength] after every [maxLineLength]th character.
+     * Server-inserted fixed-width newlines are removed first, then lines break only at
+     * word boundaries. A single token longer than [maxLineLength] is hard-broken.
      */
-    fun wrapNameplate(text: String, maxLineLength: Int = 12): List<String> {
+    fun wrapNameplate(text: String, maxLineLength: Int = NAMEPLATE_MAX_LINE_LENGTH): List<String> {
         val limit = max(maxLineLength, 1)
-        val trimmed = text.trim()
+        val trimmed = undoFixedWidthWrap(text).trim()
         if (trimmed.isEmpty()) return listOf("")
         val words = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
         val lines = mutableListOf<String>()
