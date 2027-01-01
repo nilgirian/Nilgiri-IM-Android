@@ -80,6 +80,8 @@ For a Play Console upload (closed testing), build the signed App Bundle instead:
 # app/build/outputs/bundle/release/app-release.aab
 ```
 
+Release builds run R8 with resource shrinking (Android #20). The R8 mapping file is packed into the AAB as `BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`, so Play uploads it automatically and deobfuscates crashes and ANRs; a copy is also written to `app/build/outputs/mapping/release/mapping.txt`. Keep rules live in `app/proguard-rules.pro`. Native debug symbols are requested with `ndk { debugSymbolLevel = "FULL" }` and NDK r29, which would pack them into the AAB the same way, but the only native libraries in the bundle (`libandroidx.graphics.path.so` and `libdatastore_shared_counter.so`, both from AndroidX) are published already stripped, so AGP has no symbols to extract and Play's native-symbols warning may remain. It is informational and does not block publishing.
+
 `keystore.properties`, `*.jks`, and `*.keystore` are in `.gitignore`, so the key and passwords never enter git. A debug build installed from Android Studio is signed with a different key: uninstall it before installing the release APK (and vice versa).
 
 ### Lenovo Tab M8 over ADB

@@ -39,6 +39,9 @@ if (!hasReleaseSigning) {
 android {
     namespace = "net.nilgiri.imclient"
     compileSdk = 36
+    // NDK r29 (Android #20): AGP uses its llvm-objcopy / llvm-strip to pull the
+    // native debug symbols of the bundled .so files into the release AAB.
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "net.nilgiri.imclient"
@@ -62,11 +65,22 @@ android {
     buildTypes {
         release {
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
-            isMinifyEnabled = false
+            // R8 + resource shrinking (Android #20): the mapping file is packed
+            // into the AAB so Play can deobfuscate crashes and ANRs.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            // Native debug symbols (Android #20): FULL keeps function names plus
+            // file/line info when the .so carries it; packed into the AAB. The
+            // only native libs here (androidx graphics-path and DataStore) ship
+            // pre-stripped, so AGP finds nothing to extract until a dependency
+            // or app code bundles an unstripped .so.
+            ndk {
+                debugSymbolLevel = "FULL"
+            }
         }
     }
 
