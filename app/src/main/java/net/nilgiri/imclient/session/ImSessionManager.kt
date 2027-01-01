@@ -27,6 +27,7 @@ import net.nilgiri.imclient.BuildConfig
 import net.nilgiri.imclient.data.game.CanonicalNameReader
 import net.nilgiri.imclient.data.game.CommunicationCommand
 import net.nilgiri.imclient.data.game.HmvPrompt
+import net.nilgiri.imclient.data.game.RaidBannerLedger
 import net.nilgiri.imclient.data.game.RoomExitListing
 import net.nilgiri.imclient.data.game.RoomExitScan
 import net.nilgiri.imclient.data.local.CharacterPreferences
@@ -3178,14 +3179,19 @@ class ImSessionManager(
                     headerSeq = line.seq
                 }
                 noteLiveDeathAdopted()
-                if (live) liveDeathInBatch = true
+                // Nilgiri-Raid #26: already flashed in the 3D raid screen.
+                if (live && !RaidBannerLedger.shared.suppressImDeath(line.text)) liveDeathInBatch = true
             } else {
                 // The counts sitting with this sentence are the old death.
                 acceptHeader(line, null)
             }
             return
         }
-        if (live && adoptDeath && prompt?.isDead == true) liveDeathInBatch = true
+        if (live && adoptDeath && prompt?.isDead == true &&
+            !RaidBannerLedger.shared.suppressImPromptDeath()
+        ) {
+            liveDeathInBatch = true
+        }
     }
 
     private fun noteLiveDeathAdopted() {
@@ -3195,7 +3201,8 @@ class ImSessionManager(
 
     private fun noteProgress(text: String, live: Boolean) {
         if (!live) return
-        liveProgress.addAll(HmvPrompt.progressBanners(text))
+        // Nilgiri-Raid #26: skip awards already flashed in the 3D raid screen.
+        liveProgress.addAll(RaidBannerLedger.shared.filterImProgress(text))
     }
 
     private fun commitProgress() {

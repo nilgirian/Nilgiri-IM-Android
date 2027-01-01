@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import net.nilgiri.imclient.data.game.RaidBannerLedger
 import net.nilgiri.imclient.raid.filament.RaidFilamentNative
 import net.nilgiri.imclient.ui.theme.NilgiriImTheme
 
@@ -43,6 +44,17 @@ class RaidActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Nilgiri-Raid #26: IM banner lines are held back while the raid is on screen.
+        RaidBannerLedger.shared.setRaidPresented(true)
+    }
+
+    override fun onStop() {
+        RaidBannerLedger.shared.setRaidPresented(false)
+        super.onStop()
     }
 
     override fun onDestroy() {

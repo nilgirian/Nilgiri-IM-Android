@@ -1,5 +1,6 @@
 package net.nilgiri.imclient.raid
 
+import net.nilgiri.imclient.ui.screens.PlayFlashOverlay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -186,6 +187,12 @@ fun RaidScreen(
                 .align(Alignment.BottomEnd)
                 .padding(end = 8.dp, bottom = 8.dp)
                 .fillMaxHeight(),
+        )
+
+        // Nilgiri-Raid #26: death / XP / level banners, same overlay as chat. Takes no touches.
+        PlayFlashOverlay(
+            deathBannerId = state.deathBannerId,
+            progressPulse = state.progressPulse,
         )
 
         ActionSlotsDrawer(

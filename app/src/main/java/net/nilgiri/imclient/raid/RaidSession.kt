@@ -1,5 +1,7 @@
 package net.nilgiri.imclient.raid
 
+import net.nilgiri.imclient.data.game.RaidBannerLedger
+import net.nilgiri.imclient.session.ProgressPulse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +56,10 @@ data class RaidUiState(
     val showKeyboard: Boolean = false,
     val commandText: String = "",
     val ended: Boolean = false,
+    /** Nilgiri-Raid #26: increments when a death line reaches the raid log. */
+    val deathBannerId: Int = 0,
+    /** Nilgiri-Raid #26: +N XP! / LEVEL! batches from new raid log lines. */
+    val progressPulse: ProgressPulse? = null,
 )
 
 /** Shared raid session for the landscape viewport. Sandbox runs locally; live mode speaks PROTOCOL.md. */
@@ -768,11 +774,38 @@ class RaidSession(
             .split('\n')
             .filter { it.isNotBlank() }
         if (parts.isEmpty()) return
+        noteBanners(parts)
         _state.update {
             val next = (it.logLines + parts).takeLast(MAX_LOG_LINES)
             it.copy(logLines = next)
         }
         if (attachedLog) logStore.save(_state.value.logLines, logOwner)
+    }
+
+    /**
+     * Nilgiri-Raid #26: flash death / XP / level banners in the raid screen as
+     * the lines arrive, and record them so the IM text screen does not flash
+     * the same lines again later. Restored backlog lines do not come here.
+     */
+    private fun noteBanners(parts: List<String>) {
+        val awards = ArrayList<String>()
+        var deaths = 0
+        for (part in parts) {
+            for (banner in RaidBannerLedger.shared.raidShows(part)) {
+                if (banner == "YOU ARE DEAD!") deaths++ else awards.add(banner)
+            }
+        }
+        if (deaths == 0 && awards.isEmpty()) return
+        _state.update {
+            it.copy(
+                deathBannerId = it.deathBannerId + deaths,
+                progressPulse = if (awards.isEmpty()) {
+                    it.progressPulse
+                } else {
+                    ProgressPulse((it.progressPulse?.id ?: 0) + 1, awards)
+                },
+            )
+        }
     }
 
     @Synchronized
