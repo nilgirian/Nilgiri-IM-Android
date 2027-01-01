@@ -287,7 +287,7 @@ data class RaidSmoothedMotion(
  * the actual server-sample interval so walk playback stays at normal speed.
  */
 class RaidEntityMotionSmoother {
-    private data class Entry(
+    private class Entry(
         var prevX: Double,
         var prevZ: Double,
         var targetX: Double,
@@ -296,6 +296,8 @@ class RaidEntityMotionSmoother {
         var duration: Double,
         var lastMoveAt: Double?,
         var speed: Double,
+        var vx: Double,
+        var vz: Double,
         var locomotion: RaidLocomotion,
         var lastIngestAt: Double,
     )
@@ -306,7 +308,7 @@ class RaidEntityMotionSmoother {
         entries.remove(id)
     }
 
-    fun removeAll() {
+    fun clear() {
         entries.clear()
     }
 
@@ -323,12 +325,16 @@ class RaidEntityMotionSmoother {
         val entry = entries[id]
         if (entry == null) {
             entries[id] = Entry(
-                prevX = x, prevZ = z,
-                targetX = x, targetZ = z,
+                prevX = x,
+                prevZ = z,
+                targetX = x,
+                targetZ = z,
                 segmentStart = now,
                 duration = clampedInterval,
                 lastMoveAt = null,
                 speed = 0.0,
+                vx = 0.0,
+                vz = 0.0,
                 locomotion = RaidLocomotion.still,
                 lastIngestAt = now,
             )
@@ -337,7 +343,7 @@ class RaidEntityMotionSmoother {
 
         val dx = x - entry.targetX
         val dz = z - entry.targetZ
-        val dist = kotlin.math.hypot(dx, dz)
+        val dist = hypot(dx, dz)
 
         if (dist >= 20.0) {
             entry.prevX = x
@@ -348,6 +354,8 @@ class RaidEntityMotionSmoother {
             entry.duration = clampedInterval
             entry.lastMoveAt = null
             entry.speed = 0.0
+            entry.vx = 0.0
+            entry.vz = 0.0
             entry.locomotion = RaidLocomotion.still
             entry.lastIngestAt = now
             return
@@ -356,14 +364,15 @@ class RaidEntityMotionSmoother {
         if (!interpolate) {
             val dt = now - entry.lastIngestAt
             if (dt > 1e-4) {
-                val loco = RaidLocomotionDetector.detect(dx, dz, dt, facing)
-                if (loco != RaidLocomotion.still) {
-                    entry.locomotion = loco
-                    entry.speed = dist / dt
+                val speed = dist / dt
+                entry.speed = speed
+                entry.vx = dx / dt
+                entry.vz = dz / dt
+                if (dist > 1e-4) {
+                    entry.locomotion = RaidLocomotionDetector.detect(dx, dz, dt, facing)
                     entry.lastMoveAt = now
                 } else {
                     entry.locomotion = RaidLocomotion.still
-                    entry.speed = 0.0
                 }
             }
             entry.prevX = x
@@ -377,21 +386,32 @@ class RaidEntityMotionSmoother {
         }
 
         if (dist > 1e-4) {
-            val (curX, curZ) = interpolatedPosition(entry, now)
+            val (curX, curZ) = interpolatedPosition(entry, now, extrapolate = false, tickInterval = clampedInterval)
             val lastMove = entry.lastMoveAt
             val sampleDt = if (lastMove != null) {
                 (now - lastMove).coerceIn(clampedInterval * 0.5, 0.25)
             } else {
                 clampedInterval
             }
+            val rawSpeed = dist / sampleDt
+            val clampedSpeed = rawSpeed.coerceAtMost(30.0)
+            val scale = if (rawSpeed > 1e-6) clampedSpeed / rawSpeed else 0.0
+            val instVx = (dx / sampleDt) * scale
+            val instVz = (dz / sampleDt) * scale
+            val velAlpha = if (lastMove == null) 1.0 else 0.4
+            entry.vx += (instVx - entry.vx) * velAlpha
+            entry.vz += (instVz - entry.vz) * velAlpha
+            entry.speed = hypot(entry.vx, entry.vz)
+
+            val catchupDist = hypot(x - curX, z - curZ)
+            val baseDuration = clampedInterval * 1.25
+            val catchupDuration = if (entry.speed > 1.0) catchupDist / entry.speed else baseDuration
             entry.prevX = curX
             entry.prevZ = curZ
             entry.targetX = x
             entry.targetZ = z
             entry.segmentStart = now
-            // Slight buffer (> 1 tick) absorbs network arrival jitter without stalling between 25 Hz ticks.
-            entry.duration = clampedInterval * 1.25
-            entry.speed = dist / sampleDt
+            entry.duration = catchupDuration.coerceIn(baseDuration, clampedInterval * 3.0)
             val loco = RaidLocomotionDetector.detect(dx, dz, sampleDt, facing)
             entry.locomotion = if (loco != RaidLocomotion.still) loco else RaidLocomotion.walk
             entry.lastMoveAt = now
@@ -411,14 +431,19 @@ class RaidEntityMotionSmoother {
         referenceSpeed: Double = RaidMath.walkSpeed,
     ): RaidSmoothedMotion {
         val entry = entries[id] ?: return RaidSmoothedMotion(fallbackX, fallbackZ, RaidLocomotion.still, 0.0)
-        val (x, z) = if (interpolate) interpolatedPosition(entry, now) else (entry.targetX to entry.targetZ)
+        val allowExtrapolate = interpolate && !isFallen && animState == RaidAnimState.walk
+        val (x, z) = if (interpolate) {
+            interpolatedPosition(entry, now, extrapolate = allowExtrapolate, tickInterval = tickInterval)
+        } else {
+            entry.targetX to entry.targetZ
+        }
         if (isFallen) {
             return RaidSmoothedMotion(x, z, RaidLocomotion.still, 0.0)
         }
         if (!interpolate) {
             return RaidSmoothedMotion(x, z, entry.locomotion, entry.speed)
         }
-        val hold = (tickInterval * 2.5).coerceAtLeast(0.12)
+        val hold = (tickInterval * 4.0).coerceAtLeast(0.18)
         val lastMove = entry.lastMoveAt
         val withinHold = lastMove != null && (now - lastMove) <= hold
         if (withinHold && entry.speed > 0.5 && entry.locomotion != RaidLocomotion.still) {
@@ -430,11 +455,196 @@ class RaidEntityMotionSmoother {
         return RaidSmoothedMotion(x, z, RaidLocomotion.still, 0.0)
     }
 
-    private fun interpolatedPosition(entry: Entry, now: Double): Pair<Double, Double> {
+    private fun interpolatedPosition(
+        entry: Entry,
+        now: Double,
+        extrapolate: Boolean,
+        tickInterval: Double,
+    ): Pair<Double, Double> {
         if (entry.duration <= 1e-6) return entry.targetX to entry.targetZ
-        val t = ((now - entry.segmentStart) / entry.duration).coerceIn(0.0, 1.0)
-        return (entry.prevX + (entry.targetX - entry.prevX) * t) to
-            (entry.prevZ + (entry.targetZ - entry.prevZ) * t)
+        val elapsed = now - entry.segmentStart
+        if (elapsed <= entry.duration) {
+            val t = (elapsed / entry.duration).coerceIn(0.0, 1.0)
+            return (entry.prevX + (entry.targetX - entry.prevX) * t) to
+                (entry.prevZ + (entry.targetZ - entry.prevZ) * t)
+        }
+        if (!extrapolate || entry.speed <= 0.5) {
+            return entry.targetX to entry.targetZ
+        }
+        // Bounded dead-reckoning across brief tick arrival jitter so remote actors do not stall.
+        val maxExtra = (tickInterval * 3.0).coerceAtLeast(0.15)
+        val extra = (elapsed - entry.duration).coerceAtMost(maxExtra)
+        val easedExtra = maxExtra * (1.0 - kotlin.math.exp(-extra / (maxExtra * 0.6)))
+        return (entry.targetX + entry.vx * easedExtra) to (entry.targetZ + entry.vz * easedExtra)
+    }
+}
+
+/**
+ * Client-side movement predictor for the local player in live mode.
+ * Advances smoothly at render rate while input is held, applies the same map/solid collision
+ * as the server, and reconciles gently against authoritative server ticks without stalling
+ * across network jitter or rubberbanding on stop.
+ */
+class RaidLocalMovePredictor {
+    var isInitialized: Boolean = false
+        private set
+    var x: Double = 0.0
+        private set
+    var z: Double = 0.0
+        private set
+    private var serverX: Double = 0.0
+    private var serverZ: Double = 0.0
+    private var lastServerMoveAt: Double = 0.0
+    private var lastServerIngestAt: Double = 0.0
+    private var stoppedMovingAt: Double = 0.0
+    private var wasMoving: Boolean = false
+    private var lastMotion: RaidSmoothedMotion = RaidSmoothedMotion(0.0, 0.0, RaidLocomotion.still, 0.0)
+
+    val currentMotion: RaidSmoothedMotion get() = lastMotion
+
+    fun reset() {
+        isInitialized = false
+        wasMoving = false
+        lastServerMoveAt = 0.0
+        lastServerIngestAt = 0.0
+        stoppedMovingAt = 0.0
+        lastMotion = RaidSmoothedMotion(0.0, 0.0, RaidLocomotion.still, 0.0)
+    }
+
+    fun ingestServer(serverX: Double, serverZ: Double, movementLocked: Boolean, now: Double) {
+        if (!isInitialized) {
+            this.x = serverX
+            this.z = serverZ
+            this.serverX = serverX
+            this.serverZ = serverZ
+            this.lastServerMoveAt = now
+            this.lastServerIngestAt = now
+            this.isInitialized = true
+            this.lastMotion = RaidSmoothedMotion(serverX, serverZ, RaidLocomotion.still, 0.0)
+            return
+        }
+        val moved = hypot(serverX - this.serverX, serverZ - this.serverZ)
+        lastServerIngestAt = now
+        if (moved > 1e-4) {
+            lastServerMoveAt = now
+        }
+        this.serverX = serverX
+        this.serverZ = serverZ
+        if (movementLocked || hypot(serverX - x, serverZ - z) >= 20.0) {
+            x = serverX
+            z = serverZ
+            lastMotion = lastMotion.copy(x = x, z = z)
+        }
+    }
+
+    fun step(
+        dt: Double,
+        moveX: Double,
+        moveZ: Double,
+        facing: Double,
+        movementLocked: Boolean,
+        world: RaidWorld,
+        now: Double,
+    ): RaidSmoothedMotion {
+        val player = world.selfPlayer
+        if (!isInitialized) {
+            if (player != null) {
+                ingestServer(player.x, player.z, movementLocked, now)
+            } else {
+                return lastMotion
+            }
+        }
+        if (movementLocked || player == null) {
+            x = serverX
+            z = serverZ
+            wasMoving = false
+            lastMotion = RaidSmoothedMotion(x, z, RaidLocomotion.still, 0.0)
+            return lastMotion
+        }
+        val clampedDt = dt.coerceIn(0.0, 0.1)
+        val mag = hypot(moveX, moveZ)
+        if (mag > 0.05) {
+            wasMoving = true
+            val stepX = moveX * RaidMath.walkSpeed * clampedDt
+            val stepZ = moveZ * RaidMath.walkSpeed * clampedDt
+            val boxes = mutableListOf<RaidMath.BoxCollider>()
+            val circles = mutableListOf<RaidMath.CircleCollider>()
+            for (entity in world.entities) {
+                if (entity.id == player.id) continue
+                when {
+                    entity.isSolidBox -> boxes += RaidMath.BoxCollider(entity.x, entity.z, entity.radius)
+                    entity.isSolidCharacter -> circles += RaidMath.CircleCollider(entity.x, entity.z, entity.radius)
+                }
+            }
+            val (nextX, nextZ) = RaidMath.resolveMovement(
+                x, z, stepX, stepZ, player.radius, boxes, circles, world.map.length, world.map.width,
+            )
+            val movedX = nextX - x
+            val movedZ = nextZ - z
+            x = nextX
+            z = nextZ
+            val actualSpeed = if (clampedDt > 1e-5) hypot(movedX, movedZ) / clampedDt else RaidMath.walkSpeed * mag
+
+            // Reconcile gently against authoritative server position while allowing normal RTT lead.
+            val dirX = moveX / mag
+            val dirZ = moveZ / mag
+            val errX = x - serverX
+            val errZ = z - serverZ
+            val along = errX * dirX + errZ * dirZ
+            val perpX = errX - along * dirX
+            val perpZ = errZ - along * dirZ
+            if (clampedDt > 0.0) {
+                val alphaPerp = 1.0 - kotlin.math.exp(-clampedDt / 0.12)
+                x -= perpX * alphaPerp
+                z -= perpZ * alphaPerp
+
+                val receivingTicks = (now - lastServerIngestAt) < 0.25
+                val serverBlocked = receivingTicks && (now - lastServerMoveAt) > 0.25
+                val maxLead = if (serverBlocked) 0.0 else 6.0
+                if (along > maxLead) {
+                    val excess = along - maxLead
+                    val alphaAlong = 1.0 - kotlin.math.exp(-clampedDt / 0.12)
+                    x -= dirX * excess * alphaAlong
+                    z -= dirZ * excess * alphaAlong
+                } else if (along < -0.5) {
+                    val alphaCatch = 1.0 - kotlin.math.exp(-clampedDt / 0.10)
+                    x -= dirX * along * alphaCatch
+                    z -= dirZ * along * alphaCatch
+                }
+            }
+            x = RaidMath.clamp(x, player.radius, world.map.length - player.radius)
+            z = RaidMath.clamp(z, player.radius, world.map.width - player.radius)
+
+            val locomotion = if (actualSpeed > 0.5) {
+                val detected = RaidLocomotionDetector.detect(moveX, moveZ, 0.1, facing)
+                if (detected != RaidLocomotion.still) detected else RaidLocomotion.walk
+            } else {
+                RaidLocomotion.still
+            }
+            val reportedSpeed = if (locomotion == RaidLocomotion.still) 0.0 else actualSpeed.coerceIn(0.0, RaidMath.walkSpeed)
+            lastMotion = RaidSmoothedMotion(x, z, locomotion, reportedSpeed)
+            return lastMotion
+        }
+
+        if (wasMoving) {
+            wasMoving = false
+            stoppedMovingAt = now
+        }
+        val distToServer = hypot(serverX - x, serverZ - z)
+        // Brief grace window while server processes our stop message and catches up to our stop point.
+        val serverCatchingUp = (now - stoppedMovingAt) < 0.25 && (now - lastServerMoveAt) < 0.10 && distToServer < 4.5
+        if (!serverCatchingUp) {
+            if (distToServer < 0.02) {
+                x = serverX
+                z = serverZ
+            } else if (clampedDt > 0.0) {
+                val alpha = 1.0 - kotlin.math.exp(-clampedDt / 0.10)
+                x += (serverX - x) * alpha
+                z += (serverZ - z) * alpha
+            }
+        }
+        lastMotion = RaidSmoothedMotion(x, z, RaidLocomotion.still, 0.0)
+        return lastMotion
     }
 }
 

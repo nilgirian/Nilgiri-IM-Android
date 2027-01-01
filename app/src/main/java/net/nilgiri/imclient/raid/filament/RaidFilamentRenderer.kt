@@ -28,6 +28,7 @@ import net.nilgiri.imclient.raid.RaidCameraMode
 import net.nilgiri.imclient.raid.RaidPlayMode
 import net.nilgiri.imclient.raid.RaidCharacterAnimator
 import net.nilgiri.imclient.raid.RaidEntityMotionSmoother
+import net.nilgiri.imclient.raid.RaidLocalMovePredictor
 import net.nilgiri.imclient.raid.RaidCharacterModel
 import net.nilgiri.imclient.raid.RaidCharacterModels
 import net.nilgiri.imclient.raid.RaidGait
@@ -78,6 +79,8 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private var destroyed = false
     private val entities = mutableMapOf<String, EntityVisual>()
     private val motionSmoother = RaidEntityMotionSmoother()
+    private val localPredictor = RaidLocalMovePredictor()
+    var localMoveProvider: (() -> Triple<Double, Double, Double>)? = null
     private var floorEntity = 0
     private var wallEntities = mutableMapOf<RaidPerimeterWall, Int>()
     private var wallFadeInstances = mutableMapOf<RaidPerimeterWall, MaterialInstance>()
@@ -436,14 +439,21 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val nowSec = System.nanoTime() / 1e9
         val tickInterval = 1.0 / world.tickHz.coerceAtLeast(1.0)
         val interpolate = state.mode == RaidPlayMode.live
-        motionSmoother.ingest(entity.id, entity.x, entity.z, entity.facing, nowSec, tickInterval, interpolate)
-        val motion = motionSmoother.sample(
-            entity.id, entity.x, entity.z, entity.animState, entity.isFallen, nowSec, tickInterval, interpolate,
-            referenceSpeed = if (entity.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed,
-        )
+        val isLocalLive = interpolate && entity.id == world.selfId
+        val motion = if (isLocalLive) {
+            localPredictor.ingestServer(entity.x, entity.z, entity.movementLocked, nowSec)
+            localPredictor.currentMotion
+        } else {
+            motionSmoother.ingest(entity.id, entity.x, entity.z, entity.facing, nowSec, tickInterval, interpolate)
+            motionSmoother.sample(
+                entity.id, entity.x, entity.z, entity.animState, entity.isFallen, nowSec, tickInterval, interpolate,
+                referenceSpeed = if (entity.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed,
+            )
+        }
         visual.locomotion = motion.locomotion
         visual.locomotionSpeed = motion.speed
-        val yaw = -entity.facing.toFloat()
+        val effectiveFacing = if (isLocalLive) localMoveProvider?.invoke()?.third ?: entity.facing else entity.facing
+        val yaw = -effectiveFacing.toFloat()
         val root = translation(motion.x.toFloat(), entity.y.toFloat(), motion.z.toFloat()) * rotationY(yaw)
         val fallen = entity.isFallen && (entity.kind == RaidEntityKind.player || entity.kind == RaidEntityKind.mob || entity.kind == RaidEntityKind.corpse)
         val modeled = ensureCharacter(visual, entity, state)
@@ -599,10 +609,16 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val player = state.world.selfPlayer ?: return
         val nowSec = System.nanoTime() / 1e9
         val tickInterval = 1.0 / state.world.tickHz.coerceAtLeast(1.0)
-        val pMotion = motionSmoother.sample(
-            player.id, player.x, player.z, player.animState, player.isFallen,
-            nowSec, tickInterval, interpolate = state.mode == RaidPlayMode.live,
-        )
+        val isLocalLive = state.mode == RaidPlayMode.live
+        val pMotion = if (isLocalLive && localPredictor.isInitialized) {
+            localPredictor.currentMotion
+        } else {
+            motionSmoother.sample(
+                player.id, player.x, player.z, player.animState, player.isFallen,
+                nowSec, tickInterval, interpolate = isLocalLive,
+            )
+        }
+        val playerFacing = if (isLocalLive) localMoveProvider?.invoke()?.third ?: player.facing else player.facing
         applyProjection(state)
         val first = state.cameraMode == RaidCameraMode.firstPerson
         val transform: FloatArray
@@ -611,7 +627,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         if (first) {
             val eyeHeight = firstPersonEyeHeight(player)
             val look = RaidMath.firstPersonLookTarget(
-                pMotion.x, pMotion.z, player.facing,
+                pMotion.x, pMotion.z, playerFacing,
                 state.firstPersonCamera.yaw,
                 state.firstPersonCamera.pitch,
                 eyeHeight = eyeHeight,
@@ -624,7 +640,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             )
         } else {
             val pose = RaidMath.thirdPersonCameraPose(
-                pMotion.x, pMotion.z, player.facing,
+                pMotion.x, pMotion.z, playerFacing,
                 state.thirdPersonCamera.yaw, state.thirdPersonCamera.pitch, state.thirdPersonCamera.zoom,
             )
             camX = pose.x
@@ -971,13 +987,28 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             val reference = if (entity?.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed
             val sizeMultiplier = if (visual.characterScale > 0f) visual.characterScale / RaidCharacterModels.scale() else 1f
             if (interpolate && entity != null) {
-                val motion = motionSmoother.sample(
-                    entity.id, entity.x, entity.z, entity.animState, entity.isFallen,
-                    nowSec, tickInterval, interpolate = true, referenceSpeed = reference,
-                )
+                val isLocalLive = entity.id == state.world.selfId
+                val localInput = if (isLocalLive) localMoveProvider?.invoke() else null
+                val effectiveFacing = localInput?.third ?: entity.facing
+                val motion = if (isLocalLive) {
+                    localPredictor.step(
+                        dt.toDouble(),
+                        localInput?.first ?: 0.0,
+                        localInput?.second ?: 0.0,
+                        effectiveFacing,
+                        entity.movementLocked,
+                        state.world,
+                        nowSec,
+                    )
+                } else {
+                    motionSmoother.sample(
+                        entity.id, entity.x, entity.z, entity.animState, entity.isFallen,
+                        nowSec, tickInterval, interpolate = true, referenceSpeed = reference,
+                    )
+                }
                 visual.locomotion = motion.locomotion
                 visual.locomotionSpeed = motion.speed
-                val root = translation(motion.x.toFloat(), entity.y.toFloat(), motion.z.toFloat()) * rotationY(-entity.facing.toFloat())
+                val root = translation(motion.x.toFloat(), entity.y.toFloat(), motion.z.toFloat()) * rotationY(-effectiveFacing.toFloat())
                 visual.characterRoot = root
                 visual.labelX = motion.x.toFloat()
                 visual.labelZ = motion.z.toFloat()

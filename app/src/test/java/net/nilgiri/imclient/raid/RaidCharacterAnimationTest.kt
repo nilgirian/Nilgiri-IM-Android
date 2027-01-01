@@ -324,4 +324,71 @@ class RaidCharacterAnimationTest {
         repeat(90) { a.advance(dt, RaidLocomotion.walk, 24.0, natural, durationOf) }
         assertEquals(3.0f, a.playbackRate, 0.01f)
     }
+
+    @Test
+    fun localPredictorMovesContinuouslyAcrossNetworkStallWithoutStopping() {
+        val world = RaidWorld.room1202Sandbox("Sin")
+        val player = world.selfPlayer!!
+        val predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(player.x, player.z, movementLocked = false, now = 0.0)
+
+        val renderDt = 1.0 / 60.0
+        var prevX = player.x
+        // Hold forward for 0.40s while ZERO server ticks arrive (simulating a 400ms network stall).
+        for (frame in 1..24) {
+            val now = frame * renderDt
+            val motion = predictor.step(renderDt, moveX = 1.0, moveZ = 0.0, facing = 0.0, movementLocked = false, world = world, now = now)
+            assertTrue("Expected continuous forward motion at frame $frame", motion.x > prevX + 0.05)
+            assertEquals(RaidLocomotion.walk, motion.locomotion)
+            assertEquals(RaidMath.walkSpeed, motion.speed, 1.0)
+            prevX = motion.x
+        }
+        // Now a burst of server ticks catches up to ~0.8 ft behind the player.
+        val caughtUpServerX = prevX - 0.8
+        predictor.ingestServer(caughtUpServerX, player.z, movementLocked = false, now = 0.40)
+        val afterBurst = predictor.step(renderDt, moveX = 1.0, moveZ = 0.0, facing = 0.0, movementLocked = false, world = world, now = 0.40 + renderDt)
+        assertTrue("Burst catchup must not lurch backward", afterBurst.x > prevX)
+        assertEquals(RaidLocomotion.walk, afterBurst.locomotion)
+    }
+
+    @Test
+    fun localPredictorStopsCleanlyAndSnapsOnLockOrTeleport() {
+        val world = RaidWorld.room1202Sandbox("Sin")
+        val player = world.selfPlayer!!
+        val predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(player.x, player.z, movementLocked = false, now = 0.0)
+
+        val renderDt = 1.0 / 60.0
+        var now = 0.0
+        for (frame in 1..12) {
+            now = frame * renderDt
+            predictor.step(renderDt, moveX = 1.0, moveZ = 0.0, facing = 0.0, movementLocked = false, world = world, now = now)
+        }
+        val stopX = predictor.x
+        // Release input while server is still 0.6 ft behind and catching up: must not rubberband backward.
+        predictor.ingestServer(stopX - 0.6, player.z, movementLocked = false, now = now)
+        val justStopped = predictor.step(renderDt, moveX = 0.0, moveZ = 0.0, facing = 0.0, movementLocked = false, world = world, now = now + renderDt)
+        assertEquals(RaidLocomotion.still, justStopped.locomotion)
+        assertEquals(stopX, justStopped.x, 1e-6)
+
+        // Teleport (>= 20 ft) or movementLocked snaps immediately.
+        predictor.ingestServer(stopX + 30.0, player.z, movementLocked = false, now = now + 0.5)
+        assertEquals(stopX + 30.0, predictor.x, 1e-6)
+
+        predictor.ingestServer(10.0, 250.0, movementLocked = true, now = now + 0.6)
+        assertEquals(10.0, predictor.x, 1e-6)
+    }
+
+    @Test
+    fun remoteSmootherExtrapolatesAcrossBriefJitterGapWithoutStalling() {
+        val smoother = RaidEntityMotionSmoother()
+        val tickInterval = 1.0 / 25.0
+        smoother.ingest("m1", 100.0, 250.0, 0.0, 0.0, tickInterval, interpolate = true)
+        smoother.ingest("m1", 100.4, 250.0, 0.0, 0.04, tickInterval, interpolate = true)
+        // Sample at 0.11s (70ms after last tick, past the 50ms segment duration): should keep advancing smoothly.
+        val at50ms = smoother.sample("m1", 100.4, 250.0, RaidAnimState.walk, false, 0.09, tickInterval, interpolate = true)
+        val at70ms = smoother.sample("m1", 100.4, 250.0, RaidAnimState.walk, false, 0.11, tickInterval, interpolate = true)
+        assertTrue("Expected continued motion across brief tick gap", at70ms.x > at50ms.x + 0.05)
+        assertEquals(RaidLocomotion.walk, at70ms.locomotion)
+    }
 }

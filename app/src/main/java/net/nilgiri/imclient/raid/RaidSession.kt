@@ -144,6 +144,11 @@ class RaidSession(
     private var steerFacing = 0.0
     private var lastSentMove = 0.0 to 0.0
     private var lastSentFacing: Double? = null
+    private var lastMoveSentAt = 0.0
+
+    val liveMoveX: Double get() = moveX
+    val liveMoveZ: Double get() = moveZ
+    val liveFacing: Double get() = steerFacing
     var onDismiss: (() -> Unit)? = null
 
     private val logOwner = Any()
@@ -391,7 +396,9 @@ class RaidSession(
             setMove(steered.second, steered.third)
             if (snapshot.mode == RaidPlayMode.live) {
                 snapshot.world.selfPlayer?.let { live ->
-                    _state.update { it.copy(world = it.world.replace(live.copy(facing = steerFacing))) }
+                    if (abs(RaidMath.wrapAngle(live.facing - steerFacing)) > 1e-5) {
+                        _state.update { it.copy(world = it.world.replace(live.copy(facing = steerFacing))) }
+                    }
                 }
             }
             return
@@ -688,14 +695,20 @@ class RaidSession(
         }
     }
 
-    private fun sendLiveMoveIfNeeded() {
+    private fun sendLiveMoveIfNeeded(now: Double = nowSeconds()) {
         val facing = steerFacing
-        val moveChanged = abs(moveX - lastSentMove.first) > 0.01 || abs(moveZ - lastSentMove.second) > 0.01
+        val moving = hypot(moveX, moveZ) > 0.05
+        val wasMoving = hypot(lastSentMove.first, lastSentMove.second) > 0.05
+        val moveChanged = abs(moveX - lastSentMove.first) > 0.01 ||
+            abs(moveZ - lastSentMove.second) > 0.01 ||
+            (moving != wasMoving)
         val facingChanged = lastSentFacing?.let { abs(RaidMath.wrapAngle(facing - it)) > 0.01 } ?: true
-        if (moveChanged || facingChanged || hypot(moveX, moveZ) > 0.05) {
+        val elapsed = now - lastMoveSentAt
+        if (moveChanged || (facingChanged && elapsed >= 0.033) || (moving && elapsed >= 0.20)) {
             socket?.sendMove(moveX, moveZ, facing)
             lastSentMove = moveX to moveZ
             lastSentFacing = facing
+            lastMoveSentAt = now
         }
     }
 
@@ -727,8 +740,12 @@ class RaidSession(
                     }
                 }
                 if (_state.value.mode == RaidPlayMode.live) {
-                    _state.update { it.copy(world = it.world.expireAttackFlashes(nowSeconds())) }
-                    sendLiveMoveIfNeeded()
+                    val now = nowSeconds()
+                    val currentWorld = _state.value.world
+                    val expired = currentWorld.expireAttackFlashes(now)
+                    if (expired !== currentWorld) {
+                        _state.update { it.copy(world = expired) }
+                    }
                 }
                 delay(16)
             }
