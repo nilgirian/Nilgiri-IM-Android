@@ -527,10 +527,76 @@ class RaidCharacterAnimationTest {
             assertEquals("Must not snap backward within stop tolerance at frame $frame", stopX, motion.x, 1e-6)
         }
 
-        // Far divergence (> 2.0 ft) pulls gently without snapping.
+        // Server 5 ft behind is still within the 6 ft stop tolerance: hold the stop point.
         predictor.ingestServer(stopX - 5.0, player.z, movementLocked = false, now = now + 1.1, tick = 3)
-        val firstPull = predictor.step(dt, 0.0, 0.0, 0.0, movementLocked = false, world = world, now = now + 1.1 + dt)
-        assertTrue(firstPull.x < stopX)
-        assertTrue("Large divergence must pull gently, not snap", firstPull.x > stopX - 0.5)
+        val held = predictor.step(dt, 0.0, 0.0, 0.0, movementLocked = false, world = world, now = now + 1.1 + dt)
+        assertEquals(stopX, held.x, 1e-6)
+
+        // Real divergence (9 ft behind) that persists across settled server ticks eases gently, never snaps.
+        var tick = 4
+        var t = now + 1.2
+        predictor.ingestServer(stopX - 9.0, player.z, movementLocked = false, now = t, tick = tick)
+        var firstPull: RaidSmoothedMotion? = null
+        for (i in 0 until 40) {
+            t += dt
+            if (i % 3 == 0) {
+                tick += 1
+                predictor.ingestServer(stopX - 9.0, player.z, movementLocked = false, now = t, tick = tick)
+            }
+            val m = predictor.step(dt, 0.0, 0.0, 0.0, movementLocked = false, world = world, now = t)
+            if (firstPull == null && m.x < stopX - 1e-9) firstPull = m
+            assertTrue("Correction stops at the tolerance edge", m.x >= stopX - 3.0 - 1e-6)
+        }
+        assertTrue(firstPull != null)
+        assertTrue("Large divergence must pull gently, not snap", firstPull!!.x > stopX - 0.5)
+    }
+
+    @Test
+    fun stopWithServerLagUpToThreeFeetNeverSlidesBackOverOneSecondOfTicks() {
+        val world = RaidWorld.room1202Sandbox("Sin")
+        val player = world.selfPlayer!!
+        val dt = 1.0 / 60.0
+        val tickDt = 1.0 / 25.0
+        for (lag in listOf(1.5, 2.0, 2.5, 3.0, 4.5)) {
+            for (strafe in listOf(false, true)) {
+                val predictor = RaidLocalMovePredictor()
+                predictor.ingestServer(player.x, player.z, movementLocked = false, now = 0.0, tick = 1)
+                var now = 0.0
+                var tick = 1
+                var nextTick = tickDt
+                val mx = if (strafe) 0.0 else 1.0
+                val mz = if (strafe) 1.0 else 0.0
+                while (now < 1.0) {
+                    now += dt
+                    if (now >= nextTick) {
+                        tick += 1
+                        val sx = if (strafe) player.x else predictor.x - lag
+                        val sz = if (strafe) predictor.z - lag else player.z
+                        predictor.ingestServer(sx, sz, movementLocked = false, now = now, tick = tick)
+                        nextTick += tickDt
+                    }
+                    predictor.step(dt, mx, mz, 0.0, movementLocked = false, world = world, now = now)
+                }
+                now += dt
+                predictor.step(dt, 0.0, 0.0, 0.0, movementLocked = false, world = world, now = now)
+                val stopX = predictor.x
+                val stopZ = predictor.z
+                val settledX = if (strafe) stopX else stopX - lag
+                val settledZ = if (strafe) stopZ - lag else stopZ
+                val end = now + 1.0
+                while (now < end) {
+                    now += dt
+                    if (now >= nextTick) {
+                        tick += 1
+                        predictor.ingestServer(settledX, settledZ, movementLocked = false, now = now, tick = tick)
+                        nextTick += tickDt
+                    }
+                    val m = predictor.step(dt, 0.0, 0.0, 0.0, movementLocked = false, world = world, now = now)
+                    assertEquals("Stop moved x (lag $lag, strafe $strafe)", stopX, m.x, 1e-6)
+                    assertEquals("Stop moved z (lag $lag, strafe $strafe)", stopZ, m.z, 1e-6)
+                    assertEquals(RaidLocomotion.still, m.locomotion)
+                }
+            }
+        }
     }
 }

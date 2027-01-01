@@ -60,8 +60,8 @@ class RaidWebSocketClient(
         if (reason != null) onClosed?.invoke(reason)
     }
 
-    fun sendMove(dx: Double, dz: Double, facing: Double?) {
-        send(RaidWire.encode(RaidMoveMessage(dx = dx, dz = dz, facing = facing)))
+    fun sendMove(dx: Double, dz: Double, facing: Double?, x: Double? = null, z: Double? = null) {
+        send(RaidWire.encode(RaidMoveMessage(dx = dx, dz = dz, facing = facing, x = x, z = z)))
     }
 
     fun sendTarget(entityId: String) {

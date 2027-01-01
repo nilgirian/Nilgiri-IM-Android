@@ -150,6 +150,8 @@ class RaidSession(
     val liveMoveZ: Double get() = moveZ
     val liveFacing: Double get() = steerFacing
     var onDismiss: (() -> Unit)? = null
+    /** Predicted local-player position, attached to the stop move so the server can settle where the client stopped. */
+    var localStopPositionProvider: (() -> Pair<Double, Double>?)? = null
 
     private val logOwner = Any()
     private var logRaidId: String? = null
@@ -705,7 +707,8 @@ class RaidSession(
         val facingChanged = lastSentFacing?.let { abs(RaidMath.wrapAngle(facing - it)) > 0.01 } ?: true
         val elapsed = now - lastMoveSentAt
         if (moveChanged || (facingChanged && elapsed >= 0.033) || (moving && elapsed >= 0.20)) {
-            socket?.sendMove(moveX, moveZ, facing)
+            val stop = if (moving || !wasMoving) null else localStopPositionProvider?.invoke()
+            socket?.sendMove(moveX, moveZ, facing, stop?.first, stop?.second)
             lastSentMove = moveX to moveZ
             lastSentFacing = facing
             lastMoveSentAt = now

@@ -81,6 +81,9 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private val motionSmoother = RaidEntityMotionSmoother()
     private val localPredictor = RaidLocalMovePredictor()
     var localMoveProvider: (() -> Triple<Double, Double, Double>)? = null
+    /** Current predicted local-player position in live mode, or null before the first server tick. */
+    val localPredictedPosition: Pair<Double, Double>?
+        get() = if (localPredictor.isInitialized) localPredictor.x to localPredictor.z else null
     private var floorEntity = 0
     private var wallEntities = mutableMapOf<RaidPerimeterWall, Int>()
     private var wallFadeInstances = mutableMapOf<RaidPerimeterWall, MaterialInstance>()

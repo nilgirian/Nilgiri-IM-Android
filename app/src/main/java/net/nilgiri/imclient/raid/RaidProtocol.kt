@@ -110,6 +110,9 @@ data class RaidMoveMessage(
     val dx: Double,
     val dz: Double,
     val facing: Double? = null,
+    /** Optional client stop position, sent only with a stop (dx = dz = 0). Omitted when null. */
+    val x: Double? = null,
+    val z: Double? = null,
 )
 
 @Serializable
