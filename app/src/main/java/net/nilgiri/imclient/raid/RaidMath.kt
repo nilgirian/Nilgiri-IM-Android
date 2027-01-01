@@ -34,7 +34,12 @@ object RaidMath {
     const val defaultTickHz = 25.0
     /** Default player speed (ft/s), matching the raid service. Walking and strafing use the same speed. */
     const val walkSpeed = 12.0
-    const val mobWalkSpeed = 14.0
+    /** Default mob chase speed (ft/s), matching the raid service. */
+    const val mobWalkSpeed = 10.0
+
+    /** Mob speed advertised by the server in raid_init, or the default for older servers or invalid values. */
+    fun resolvedMobWalkSpeed(advertised: Double?): Double =
+        if (advertised != null && advertised.isFinite() && advertised > 0.0) advertised else mobWalkSpeed
 
     /** Speed advertised by the server in raid_init, or the default for older servers or invalid values. */
     fun resolvedWalkSpeed(advertised: Double?): Double =

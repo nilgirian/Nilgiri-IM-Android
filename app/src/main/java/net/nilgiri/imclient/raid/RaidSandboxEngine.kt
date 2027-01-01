@@ -644,7 +644,7 @@ class RaidSandboxEngine(playerName: String) {
                 world = world.replace(nextMob)
                 continue
             }
-            val step = RaidMath.mobWalkSpeed * dt
+            val step = world.mobWalkSpeed * dt
             val ux = (player.x - mob.x) / max(dist, 1e-6)
             val uz = (player.z - mob.z) / max(dist, 1e-6)
             val moved = resolveMovement(mob.id, mob.x, mob.z, ux * step, uz * step, mob.radius)

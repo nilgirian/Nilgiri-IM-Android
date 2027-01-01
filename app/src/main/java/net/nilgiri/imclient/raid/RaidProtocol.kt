@@ -155,6 +155,7 @@ data class RaidInitMessage(
     @SerialName("tick_hz") val tickHz: Double = 25.0,
     val entities: List<RaidEntityDTO>,
     @SerialName("walk_speed_ft_s") val walkSpeed: Double? = null,
+    @SerialName("mob_walk_speed_ft_s") val mobWalkSpeed: Double? = null,
 )
 
 @Serializable

@@ -119,6 +119,8 @@ data class RaidWorld(
     val castSerial: Map<String, Int> = emptyMap(),
     /** Authoritative player movement speed (ft/s), for both walking and strafing. */
     val walkSpeed: Double = RaidMath.walkSpeed,
+    /** Authoritative mob movement speed (ft/s), used for the mob animation fallback. */
+    val mobWalkSpeed: Double = RaidMath.mobWalkSpeed,
 ) {
     val predictionTolerance: Double get() = RaidMath.predictionTolerance(walkSpeed, tickHz)
 

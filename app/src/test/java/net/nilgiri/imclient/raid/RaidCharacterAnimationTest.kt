@@ -682,4 +682,28 @@ class RaidCharacterAnimationTest {
             }
         }
     }
+
+    @Test
+    fun mobWalkSpeedComesFromRaidInitAndFallsBackToTen() {
+        val cases = listOf(
+            "" to 10.0,
+            "\"mob_walk_speed_ft_s\":10.0," to 10.0,
+            "\"mob_walk_speed_ft_s\":8.0," to 8.0,
+            "\"mob_walk_speed_ft_s\":0," to 10.0,
+            "\"mob_walk_speed_ft_s\":-2," to 10.0,
+        )
+        for ((field, expected) in cases) {
+            val json = """{"type":"raid_init","raid_id":"raid-mob-speed","room_id":1202,"self_id":"player-1","initiator_id":"player-1","map":{"length":1000,"width":500,"height_cap":50},"start":{"x":100,"z":250},"tick_hz":25,FIELD"entities":[]}"""
+            val message = (RaidWire.decodeInbound(json.replace("FIELD", field)) as RaidInbound.RaidInit).message
+            assertEquals(field, expected, RaidMath.resolvedMobWalkSpeed(message.mobWalkSpeed), 1e-9)
+            val world = RaidWorld.room1202Sandbox("Nilgirian").copy(mobWalkSpeed = RaidMath.resolvedMobWalkSpeed(message.mobWalkSpeed))
+            assertEquals(expected, world.mobWalkSpeed, 1e-9)
+        }
+        assertEquals(10.0, RaidMath.mobWalkSpeed, 1e-9)
+        // Generic NPC walk clip natural speed is 4.2 ft/s: 10 ft/s plays at about 2.38x, under the 3x cap.
+        val rate = RaidGait.playbackRate(10.0, RaidGait.naturalWalkSpeed(RaidCharacterModel.genericNpc))
+        assertEquals((10.0 / 4.2).toFloat(), rate, 1e-5f)
+        assertTrue(rate < RaidGait.MAX_RATE)
+        assertEquals(RaidGait.MAX_RATE, RaidGait.playbackRate(14.0, RaidGait.naturalWalkSpeed(RaidCharacterModel.genericNpc)), 1e-5f)
+    }
 }
