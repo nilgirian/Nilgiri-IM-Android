@@ -450,7 +450,8 @@ class RaidEntityMotionSmoother {
             return RaidSmoothedMotion(x, z, entry.locomotion, entry.speed)
         }
         if (animState == RaidAnimState.walk) {
-            return RaidSmoothedMotion(x, z, RaidLocomotion.walk, referenceSpeed)
+            val loco = if (entry.locomotion != RaidLocomotion.still) entry.locomotion else RaidLocomotion.walk
+            return RaidSmoothedMotion(x, z, loco, referenceSpeed)
         }
         return RaidSmoothedMotion(x, z, RaidLocomotion.still, 0.0)
     }

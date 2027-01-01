@@ -391,4 +391,80 @@ class RaidCharacterAnimationTest {
         assertTrue("Expected continued motion across brief tick gap", at70ms.x > at50ms.x + 0.05)
         assertEquals(RaidLocomotion.walk, at70ms.locomotion)
     }
+
+    @Test
+    fun strafeLeftAndRightProduceOppositeLateralMovementAndClipsForLocalPredictor() {
+        val world = RaidWorld.room1202Sandbox("Sin")
+        val player = world.selfPlayer!!
+        val predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(player.x, player.z, movementLocked = false, now = 0.0)
+        val animator = RaidCharacterAnimator(Random(7))
+        val naturalWalk = RaidGait.naturalWalkSpeed(RaidCharacterModel.paladin)
+        val naturalStrafe = RaidGait.naturalStrafeSpeed(RaidCharacterModel.paladin)
+        val dt = 1.0 / 60.0
+
+        // Facing +X (0): strafe left (-1) moves toward -Z, strafe right (+1) moves toward +Z.
+        val leftVec = RaidMath.applyTankSteerAndStrafe(0.0, 0.0, 0.0, -1.0, dt)
+        val rightVec = RaidMath.applyTankSteerAndStrafe(0.0, 0.0, 0.0, 1.0, dt)
+        assertEquals(0.0, leftVec.second, 1e-6)
+        assertEquals(-1.0, leftVec.third, 1e-6)
+        assertEquals(0.0, rightVec.second, 1e-6)
+        assertEquals(1.0, rightVec.third, 1e-6)
+
+        // Hold strafe left for 6 frames: z decreases and animator selects Strafe Walk Left.
+        var now = 0.0
+        var leftMotion = predictor.currentMotion
+        for (i in 1..6) {
+            now = i * dt
+            leftMotion = predictor.step(dt, leftVec.second, leftVec.third, 0.0, false, world, now)
+            animator.advance(dt.toFloat(), leftMotion.locomotion, leftMotion.speed, naturalWalk, durationOf, naturalStrafe)
+        }
+        assertTrue("Strafe left must move toward -Z", leftMotion.z < player.z - 0.5)
+        assertEquals(RaidLocomotion.strafeLeft, leftMotion.locomotion)
+        assertEquals(RaidClipAction.strafeLeft, animator.action)
+        assertEquals("Strafe Walk Left", animator.clip)
+
+        // Switch directly to strafe right without releasing: z increases and animator switches to Strafe Walk Right.
+        val zAfterLeft = leftMotion.z
+        var rightMotion = leftMotion
+        for (i in 7..18) {
+            now = i * dt
+            rightMotion = predictor.step(dt, rightVec.second, rightVec.third, 0.0, false, world, now)
+            animator.advance(dt.toFloat(), rightMotion.locomotion, rightMotion.speed, naturalWalk, durationOf, naturalStrafe)
+        }
+        assertTrue("Strafe right must move toward +Z", rightMotion.z > zAfterLeft + 1.0)
+        assertEquals(RaidLocomotion.strafeRight, rightMotion.locomotion)
+        assertEquals(RaidClipAction.strafeRight, animator.action)
+        assertEquals("Strafe Walk Right", animator.clip)
+
+        // Verify opposite lateral signs hold across non-zero facings (e.g. facing +Z = pi/2: right is -X, left is +X).
+        val leftAtPi2 = RaidMath.applyTankSteerAndStrafe(Math.PI / 2, 0.0, 0.0, -1.0, dt)
+        val rightAtPi2 = RaidMath.applyTankSteerAndStrafe(Math.PI / 2, 0.0, 0.0, 1.0, dt)
+        assertEquals(1.0, leftAtPi2.second, 1e-6)
+        assertEquals(-1.0, rightAtPi2.second, 1e-6)
+        assertEquals(RaidLocomotion.strafeLeft, RaidLocomotionDetector.detect(leftAtPi2.second, leftAtPi2.third, 0.1, Math.PI / 2))
+        assertEquals(RaidLocomotion.strafeRight, RaidLocomotionDetector.detect(rightAtPi2.second, rightAtPi2.third, 0.1, Math.PI / 2))
+    }
+
+    @Test
+    fun remoteSmootherSelectsAndPreservesStrafeLeftVsRightAcrossJitter() {
+        val smoother = RaidEntityMotionSmoother()
+        val tickInterval = 1.0 / 25.0
+
+        // Remote entity facing 0 (+X), moving -Z (left).
+        smoother.ingest("p2", 100.0, 250.0, 0.0, 0.0, tickInterval, interpolate = true)
+        smoother.ingest("p2", 100.0, 249.4, 0.0, 0.04, tickInterval, interpolate = true)
+        val leftSample = smoother.sample("p2", 100.0, 249.4, RaidAnimState.walk, false, 0.06, tickInterval, interpolate = true)
+        assertEquals(RaidLocomotion.strafeLeft, leftSample.locomotion)
+        // Even past the hold window while animState is still walk, preserve strafeLeft instead of falling back to walk.
+        val leftAfterHold = smoother.sample("p2", 100.0, 249.4, RaidAnimState.walk, false, 0.30, tickInterval, interpolate = true)
+        assertEquals(RaidLocomotion.strafeLeft, leftAfterHold.locomotion)
+
+        // Now reverse to +Z (right).
+        smoother.ingest("p2", 100.0, 250.0, 0.0, 0.34, tickInterval, interpolate = true)
+        val rightSample = smoother.sample("p2", 100.0, 250.0, RaidAnimState.walk, false, 0.36, tickInterval, interpolate = true)
+        assertEquals(RaidLocomotion.strafeRight, rightSample.locomotion)
+        val rightAfterHold = smoother.sample("p2", 100.0, 250.0, RaidAnimState.walk, false, 0.60, tickInterval, interpolate = true)
+        assertEquals(RaidLocomotion.strafeRight, rightAfterHold.locomotion)
+    }
 }
