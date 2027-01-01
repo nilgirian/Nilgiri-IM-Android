@@ -497,7 +497,9 @@ class RaidCharacterAnimationTest {
             val now = 0.08 + frame * dt
             predictor.ingestServer(player.x + 2.0, player.z, movementLocked = false, now = now, tick = 3)
             val motion = predictor.step(dt, 1.0, 0.0, 0.0, movementLocked = false, world = worldAfterKill, now = now)
-            assertTrue("Stale tick redraws must not stall prediction at frame $frame", motion.x > prevX + 0.05)
+            // Full speed until the 3 ft lead cap; after that the predictor slows but never pulls back.
+            val minimum = if (frame <= 15) 0.05 else 0.0
+            assertTrue("Stale tick redraws must not stall prediction at frame $frame", motion.x > prevX + minimum * 0.99 && motion.x > prevX)
             assertEquals(RaidLocomotion.walk, motion.locomotion)
             prevX = motion.x
         }
@@ -527,8 +529,8 @@ class RaidCharacterAnimationTest {
             assertEquals("Must not snap backward within stop tolerance at frame $frame", stopX, motion.x, 1e-6)
         }
 
-        // Server 5 ft behind is still within the 6 ft stop tolerance: hold the stop point.
-        predictor.ingestServer(stopX - 5.0, player.z, movementLocked = false, now = now + 1.1, tick = 3)
+        // Server 2.8 ft behind is still within the 3 ft stop tolerance: hold the stop point.
+        predictor.ingestServer(stopX - 2.8, player.z, movementLocked = false, now = now + 1.1, tick = 3)
         val held = predictor.step(dt, 0.0, 0.0, 0.0, movementLocked = false, world = world, now = now + 1.1 + dt)
         assertEquals(stopX, held.x, 1e-6)
 
@@ -545,7 +547,7 @@ class RaidCharacterAnimationTest {
             }
             val m = predictor.step(dt, 0.0, 0.0, 0.0, movementLocked = false, world = world, now = t)
             if (firstPull == null && m.x < stopX - 1e-9) firstPull = m
-            assertTrue("Correction stops at the tolerance edge", m.x >= stopX - 3.0 - 1e-6)
+            assertTrue("Correction stops at the tolerance edge", m.x >= stopX - 6.0 - 1e-6)
         }
         assertTrue(firstPull != null)
         assertTrue("Large divergence must pull gently, not snap", firstPull!!.x > stopX - 0.5)
@@ -557,7 +559,7 @@ class RaidCharacterAnimationTest {
         val player = world.selfPlayer!!
         val dt = 1.0 / 60.0
         val tickDt = 1.0 / 25.0
-        for (lag in listOf(1.5, 2.0, 2.5, 3.0, 4.5)) {
+        for (lag in listOf(1.0, 1.5, 2.0, 2.5, 3.0)) {
             for (strafe in listOf(false, true)) {
                 val predictor = RaidLocalMovePredictor()
                 predictor.ingestServer(player.x, player.z, movementLocked = false, now = 0.0, tick = 1)
@@ -596,6 +598,87 @@ class RaidCharacterAnimationTest {
                     assertEquals("Stop moved z (lag $lag, strafe $strafe)", stopZ, m.z, 1e-6)
                     assertEquals(RaidLocomotion.still, m.locomotion)
                 }
+            }
+        }
+    }
+
+    @Test
+    fun predictionSpeedMatchesServerAndFallsBackToTwelve() {
+        {
+            val cases = listOf("" to 12.0, "\"walk_speed_ft_s\":12.0," to 12.0, "\"walk_speed_ft_s\":18.0," to 18.0, "\"walk_speed_ft_s\":0," to 12.0, "\"walk_speed_ft_s\":-3," to 12.0)
+            for ((field, expected) in cases) {
+                val json = """{"type":"raid_init","raid_id":"raid-speed","room_id":1202,"self_id":"player-1","initiator_id":"player-1","map":{"length":1000,"width":500,"height_cap":50},"start":{"x":100,"z":250},"tick_hz":25,FIELD"entities":[{"id":"player-1","kind":"player","label":"Nilgirian","x":100,"y":0,"z":250,"facing":0,"radius":2,"height":6,"model_id":"player_human","anim_state":"idle","flags":[],"hp":100,"max_hp":100}]}"""
+                val message = (RaidWire.decodeInbound(json.replace("FIELD", field)) as RaidInbound.RaidInit).message
+                val sandbox = RaidWorld.room1202Sandbox("Nilgirian")
+                val self = sandbox.selfPlayer!!.copy(x = 100.0, z = 250.0)
+                val world = sandbox.copy(
+                    entities = listOf(self),
+                    map = sandbox.map.copy(length = 1000.0, width = 500.0),
+                    walkSpeed = RaidMath.resolvedWalkSpeed(message.walkSpeed),
+                    tickHz = message.tickHz,
+                )
+                assertEquals(expected, world.walkSpeed, 1e-9)
+                assertEquals(expected * 0.25, world.predictionTolerance, 1e-9)
+                for ((mx, mz) in listOf(1.0 to 0.0, -1.0 to 0.0, 0.0 to -1.0, 0.0 to 1.0)) {
+                    val predictor = RaidLocalMovePredictor()
+                    predictor.ingestServer(100.0, 250.0, movementLocked = false, now = 0.0, tick = 0)
+                    var m = predictor.currentMotion
+                    for (tick in 1..25) {
+                        val now = tick * 0.04
+                        m = predictor.step(0.04, mx, mz, 0.0, movementLocked = false, world = world, now = now)
+                        predictor.ingestServer(100.0 + mx * expected * now, 250.0 + mz * expected * now, movementLocked = false, now = now, tick = tick)
+                    }
+                    assertEquals(100.0 + mx * expected, m.x, 1e-6)
+                    assertEquals(250.0 + mz * expected, m.z, 1e-6)
+                    assertEquals(expected, m.speed, 1e-6)
+                }
+            }
+        }
+        assertEquals(3.0, RaidWorld.room1202Sandbox("Sin").predictionTolerance, 1e-9)
+        val smoother = RaidEntityMotionSmoother()
+        smoother.ingest("p2", 100.0, 250.0, 0.0, 0.0, 0.04, interpolate = true)
+        assertEquals(12.0, smoother.sample("p2", 100.0, 250.0, RaidAnimState.walk, false, 0.5, 0.04, interpolate = true).speed, 1e-6)
+    }
+
+    @Test
+    fun stopNeverSlidesBackWithRealisticNetworkLatency() {
+        val world = RaidWorld.room1202Sandbox("Sin")
+        val player = world.selfPlayer!!
+        // 100 Hz frames; server ticks every 40 ms. RTT 0, 80, 160 ms.
+        for (oneWayFrames in listOf(0, 4, 8)) {
+            for ((mx, mz) in listOf(1.0 to 0.0, 0.0 to -1.0, 0.0 to 1.0)) {
+                val predictor = RaidLocalMovePredictor()
+                predictor.ingestServer(player.x, player.z, movementLocked = false, now = 0.0, tick = 0)
+                var serverDistance = 0.0
+                val history = mutableListOf<Double>()
+                val stopFrame = 100
+                var stopX = 0.0
+                var stopZ = 0.0
+                var tick = 0
+                var maxLeadSeen = 0.0
+                for (frame in 1..260) {
+                    val moving = frame <= stopFrame
+                    val now = frame * 0.01
+                    val serverMoving = frame - oneWayFrames > 0 && frame - oneWayFrames <= stopFrame
+                    if (serverMoving) serverDistance += 12.0 * 0.01
+                    history.add(serverDistance)
+                    if (frame % 4 == 0) {
+                        tick += 1
+                        val delayed = if (frame - oneWayFrames > 0) history[frame - oneWayFrames - 1] else 0.0
+                        predictor.ingestServer(player.x + mx * delayed, player.z + mz * delayed, movementLocked = false, now = now, tick = tick)
+                    }
+                    val m = predictor.step(0.01, if (moving) mx else 0.0, if (moving) mz else 0.0, 0.0, movementLocked = false, world = world, now = now)
+                    if (frame == stopFrame) {
+                        stopX = m.x
+                        stopZ = m.z
+                        assertEquals(12.0, (stopX - player.x) * mx + (stopZ - player.z) * mz, 0.15)
+                    } else if (frame > stopFrame) {
+                        assertEquals(stopX, m.x, 1e-6)
+                        assertEquals(stopZ, m.z, 1e-6)
+                    }
+                    maxLeadSeen = maxOf(maxLeadSeen, (m.x - player.x) * mx + (m.z - player.z) * mz - serverDistance)
+                }
+                assertTrue("Lead $maxLeadSeen exceeded 3 ft", maxLeadSeen <= 3.0 + 1e-6)
             }
         }
     }

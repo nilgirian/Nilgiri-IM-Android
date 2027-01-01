@@ -510,6 +510,7 @@ class RaidSession(
                     startZ = message.start.z,
                     roomNorthHeading = RaidWorld.northHeading(message.start.x, message.start.z, entities),
                     tickHz = message.tickHz,
+                    walkSpeed = RaidMath.resolvedWalkSpeed(message.walkSpeed),
                     tick = 0,
                     entities = entities,
                 )

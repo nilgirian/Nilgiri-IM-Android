@@ -32,8 +32,19 @@ object RaidMath {
     const val defaultMapLength = 1000.0
     const val defaultMapWidth = 500.0
     const val defaultTickHz = 25.0
-    const val walkSpeed = 24.0
+    /** Default player speed (ft/s), matching the raid service. Walking and strafing use the same speed. */
+    const val walkSpeed = 12.0
     const val mobWalkSpeed = 14.0
+
+    /** Speed advertised by the server in raid_init, or the default for older servers or invalid values. */
+    fun resolvedWalkSpeed(advertised: Double?): Double =
+        if (advertised != null && advertised.isFinite() && advertised > 0.0) advertised else walkSpeed
+
+    /** Allowed prediction lead: speed x (about 170 ms RTT + two ticks). 3 ft at 12 ft/s and 25 Hz. */
+    fun predictionTolerance(speed: Double, tickHz: Double): Double {
+        val hz = if (tickHz.isFinite() && tickHz > 0.0) tickHz else defaultTickHz
+        return speed * (0.17 + 2.0 / hz)
+    }
     /** Neo-Nilgiri `FightEvent.PULSE`: one fight round is `1,753 ms`. */
     const val fightRoundInterval = 1.753
     const val actionCadenceInterval = 1.753

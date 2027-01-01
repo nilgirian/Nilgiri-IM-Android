@@ -488,8 +488,6 @@ class RaidEntityMotionSmoother {
  */
 class RaidLocalMovePredictor {
     companion object {
-        /** While stopped, a server position within this distance never moves the character (covers prediction lead). */
-        const val STOP_SNAP_TOLERANCE: Double = 6.0
         /** Beyond the tolerance, a settled divergence must persist this many distinct server ticks before easing. */
         const val STOP_DIVERGENCE_TICKS: Int = 5
         const val BLOCKED_TICK_THRESHOLD: Int = 10
@@ -509,6 +507,8 @@ class RaidLocalMovePredictor {
     private var unchangedServerTicks: Int = 0
     private var wasMoving: Boolean = false
     private var stoppedDivergentTicks: Int = 0
+    /** While stopped, a server position within this distance never moves the character. */
+    private var tolerance: Double = RaidMath.predictionTolerance(RaidMath.walkSpeed, RaidMath.defaultTickHz)
     private var lastMotion: RaidSmoothedMotion = RaidSmoothedMotion(0.0, 0.0, RaidLocomotion.still, 0.0)
 
     val currentMotion: RaidSmoothedMotion get() = lastMotion
@@ -521,6 +521,7 @@ class RaidLocalMovePredictor {
         lastServerTick = null
         unchangedServerTicks = 0
         stoppedDivergentTicks = 0
+        tolerance = RaidMath.predictionTolerance(RaidMath.walkSpeed, RaidMath.defaultTickHz)
         lastMotion = RaidSmoothedMotion(0.0, 0.0, RaidLocomotion.still, 0.0)
     }
 
@@ -547,7 +548,7 @@ class RaidLocalMovePredictor {
         lastServerTick = tick
         lastServerIngestAt = now
         if (!wasMoving) {
-            if (hypot(serverX - x, serverZ - z) > STOP_SNAP_TOLERANCE) {
+            if (hypot(serverX - x, serverZ - z) > tolerance) {
                 stoppedDivergentTicks += 1
             } else {
                 stoppedDivergentTicks = 0
@@ -594,6 +595,7 @@ class RaidLocalMovePredictor {
             return lastMotion
         }
         val clampedDt = dt.coerceIn(0.0, 0.1)
+        tolerance = world.predictionTolerance
         val mag = hypot(moveX, moveZ)
         if (mag > 0.05) {
             if (!wasMoving) {
@@ -601,8 +603,8 @@ class RaidLocalMovePredictor {
                 stoppedDivergentTicks = 0
             }
             wasMoving = true
-            val stepX = moveX * RaidMath.walkSpeed * clampedDt
-            val stepZ = moveZ * RaidMath.walkSpeed * clampedDt
+            val stepX = moveX * world.walkSpeed * clampedDt
+            val stepZ = moveZ * world.walkSpeed * clampedDt
             val boxes = mutableListOf<RaidMath.BoxCollider>()
             val circles = mutableListOf<RaidMath.CircleCollider>()
             for (entity in world.entities) {
@@ -619,7 +621,7 @@ class RaidLocalMovePredictor {
             val movedZ = nextZ - z
             x = nextX
             z = nextZ
-            val actualSpeed = if (clampedDt > 1e-5) hypot(movedX, movedZ) / clampedDt else RaidMath.walkSpeed * mag
+            val actualSpeed = if (clampedDt > 1e-5) hypot(movedX, movedZ) / clampedDt else world.walkSpeed * mag
 
             // Reconcile gently against authoritative server position while allowing normal RTT lead.
             val dirX = moveX / mag
@@ -636,7 +638,7 @@ class RaidLocalMovePredictor {
 
                 val receivingTicks = (now - lastServerIngestAt) < 0.35
                 val serverBlocked = receivingTicks && unchangedServerTicks >= BLOCKED_TICK_THRESHOLD
-                val maxLead = if (serverBlocked) 0.0 else 6.0
+                val maxLead = if (serverBlocked) 0.0 else tolerance
                 if (along > maxLead) {
                     val excess = along - maxLead
                     val alphaAlong = 1.0 - kotlin.math.exp(-clampedDt / 0.12)
@@ -657,7 +659,7 @@ class RaidLocalMovePredictor {
             } else {
                 RaidLocomotion.still
             }
-            val reportedSpeed = if (locomotion == RaidLocomotion.still) 0.0 else actualSpeed.coerceIn(0.0, RaidMath.walkSpeed)
+            val reportedSpeed = if (locomotion == RaidLocomotion.still) 0.0 else actualSpeed.coerceIn(0.0, world.walkSpeed)
             lastMotion = RaidSmoothedMotion(x, z, locomotion, reportedSpeed)
             return lastMotion
         }
@@ -672,12 +674,12 @@ class RaidLocalMovePredictor {
         // tolerance, so stopping never slides the character back. Only a divergence beyond the
         // tolerance that persists across several settled server ticks eases toward the server,
         // and only down to the tolerance edge. Teleports and movementLocked snap in ingestServer/step.
-        if (distToServer > STOP_SNAP_TOLERANCE &&
+        if (distToServer > tolerance &&
             stoppedDivergentTicks >= STOP_DIVERGENCE_TICKS &&
             unchangedServerTicks >= 2 &&
             clampedDt > 0.0
         ) {
-            val excess = distToServer - STOP_SNAP_TOLERANCE
+            val excess = distToServer - tolerance
             val alpha = 1.0 - kotlin.math.exp(-clampedDt / 0.35)
             val pull = excess * alpha
             x += ((serverX - x) / distToServer) * pull

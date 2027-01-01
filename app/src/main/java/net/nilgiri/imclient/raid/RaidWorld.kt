@@ -117,7 +117,11 @@ data class RaidWorld(
     val meleeSerial: Map<String, Int> = emptyMap(),
     /** Monotonic count of spell casts per entity. */
     val castSerial: Map<String, Int> = emptyMap(),
+    /** Authoritative player movement speed (ft/s), for both walking and strafing. */
+    val walkSpeed: Double = RaidMath.walkSpeed,
 ) {
+    val predictionTolerance: Double get() = RaidMath.predictionTolerance(walkSpeed, tickHz)
+
     val selfPlayer: RaidEntity? get() = entities.firstOrNull { it.id == selfId }
 
     fun isAttackFlashing(id: String, now: Double): Boolean = (attackFlashUntil[id] ?: 0.0) > now

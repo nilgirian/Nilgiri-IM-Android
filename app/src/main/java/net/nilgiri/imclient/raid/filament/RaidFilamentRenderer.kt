@@ -450,7 +450,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             motionSmoother.ingest(entity.id, entity.x, entity.z, entity.facing, nowSec, tickInterval, interpolate)
             motionSmoother.sample(
                 entity.id, entity.x, entity.z, entity.animState, entity.isFallen, nowSec, tickInterval, interpolate,
-                referenceSpeed = if (entity.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed,
+                referenceSpeed = if (entity.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else world.walkSpeed,
             )
         }
         visual.locomotion = motion.locomotion
@@ -598,7 +598,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
             val motion = motionSmoother.sample(
                 targeted.id, targeted.x, targeted.z, targeted.animState, targeted.isFallen,
                 nowSec, tickInterval, interpolate = interpolate,
-                referenceSpeed = if (targeted.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed,
+                referenceSpeed = if (targeted.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else state.world.walkSpeed,
             )
             setVisible(targetRing, true)
             val scale = (max(targeted.radius, 1.0) + 0.6).toFloat()
@@ -987,7 +987,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val interpolate = state.mode == RaidPlayMode.live
         for (visual in entities.values) {
             val entity = state.world.entity(visual.id)
-            val reference = if (entity?.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else RaidMath.walkSpeed
+            val reference = if (entity?.kind == RaidEntityKind.mob) RaidMath.mobWalkSpeed else state.world.walkSpeed
             val sizeMultiplier = if (visual.characterScale > 0f) visual.characterScale / RaidCharacterModels.scale() else 1f
             if (interpolate && entity != null) {
                 val isLocalLive = entity.id == state.world.selfId
