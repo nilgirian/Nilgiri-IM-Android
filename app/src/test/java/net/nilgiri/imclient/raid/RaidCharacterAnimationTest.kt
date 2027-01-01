@@ -467,4 +467,70 @@ class RaidCharacterAnimationTest {
         val rightAfterHold = smoother.sample("p2", 100.0, 250.0, RaidAnimState.walk, false, 0.60, tickInterval, interpolate = true)
         assertEquals(RaidLocomotion.strafeRight, rightAfterHold.locomotion)
     }
+
+    @Test
+    fun localPredictorIgnoresDuplicateTickRedrawsAndResumesAfterKillAndCombatLock() {
+        val baseWorld = RaidWorld.room1202Sandbox("Sin")
+        val player = baseWorld.selfPlayer!!
+        val predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(player.x, player.z, movementLocked = false, now = 0.0, tick = 1)
+
+        // Combat lock (stun) snaps to server and halts motion.
+        predictor.ingestServer(player.x + 2.0, player.z, movementLocked = true, now = 0.04, tick = 2)
+        val locked = predictor.step(1.0 / 60.0, 1.0, 0.0, 0.0, movementLocked = true, world = baseWorld, now = 0.05)
+        assertEquals(RaidLocomotion.still, locked.locomotion)
+        assertEquals(player.x + 2.0, locked.x, 1e-6)
+
+        // Replace living mob with a corpse and clear movementLocked.
+        val entitiesAfterKill = baseWorld.entities.filter { it.kind != RaidEntityKind.mob } + RaidEntity(
+            id = "corpse-fido-1", kind = RaidEntityKind.corpse, label = "a misshapen corpse of a beastly fido",
+            x = player.x + 6.0, y = 0.0, z = player.z, facing = 0.0, radius = 2.0, height = 1.0,
+            modelId = "npc_fido", animState = RaidAnimState.idle, flags = listOf("dead"),
+        )
+        val worldAfterKill = baseWorld.copy(entities = entitiesAfterKill)
+        predictor.ingestServer(player.x + 2.0, player.z, movementLocked = false, now = 0.08, tick = 3)
+
+        // Duplicate UI emissions re-ingesting tick 3 for 0.45s during a stall must not trigger serverBlocked.
+        val dt = 1.0 / 60.0
+        var prevX = predictor.x
+        for (frame in 1..27) {
+            val now = 0.08 + frame * dt
+            predictor.ingestServer(player.x + 2.0, player.z, movementLocked = false, now = now, tick = 3)
+            val motion = predictor.step(dt, 1.0, 0.0, 0.0, movementLocked = false, world = worldAfterKill, now = now)
+            assertTrue("Stale tick redraws must not stall prediction at frame $frame", motion.x > prevX + 0.05)
+            assertEquals(RaidLocomotion.walk, motion.locomotion)
+            prevX = motion.x
+        }
+    }
+
+    @Test
+    fun localPredictorDoesNotSnapBackwardOnStopWithinTolerance() {
+        val world = RaidWorld.room1202Sandbox("Sin")
+        val player = world.selfPlayer!!
+        val predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(player.x, player.z, movementLocked = false, now = 0.0, tick = 1)
+
+        val dt = 1.0 / 60.0
+        var now = 0.0
+        for (frame in 1..12) {
+            now = frame * dt
+            predictor.step(dt, 1.0, 0.0, 0.0, movementLocked = false, world = world, now = now)
+        }
+        val stopX = predictor.x
+
+        // Server settles 1.6 ft behind predicted stop point (within 2.0 ft tolerance).
+        predictor.ingestServer(stopX - 1.6, player.z, movementLocked = false, now = now + 0.15, tick = 2)
+        for (frame in 1..60) {
+            val t = now + frame * dt
+            val motion = predictor.step(dt, 0.0, 0.0, 0.0, movementLocked = false, world = world, now = t)
+            assertEquals(RaidLocomotion.still, motion.locomotion)
+            assertEquals("Must not snap backward within stop tolerance at frame $frame", stopX, motion.x, 1e-6)
+        }
+
+        // Far divergence (> 2.0 ft) pulls gently without snapping.
+        predictor.ingestServer(stopX - 5.0, player.z, movementLocked = false, now = now + 1.1, tick = 3)
+        val firstPull = predictor.step(dt, 0.0, 0.0, 0.0, movementLocked = false, world = world, now = now + 1.1 + dt)
+        assertTrue(firstPull.x < stopX)
+        assertTrue("Large divergence must pull gently, not snap", firstPull.x > stopX - 0.5)
+    }
 }

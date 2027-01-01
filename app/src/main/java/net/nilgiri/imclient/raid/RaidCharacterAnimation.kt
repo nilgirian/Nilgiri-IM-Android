@@ -487,6 +487,12 @@ class RaidEntityMotionSmoother {
  * across network jitter or rubberbanding on stop.
  */
 class RaidLocalMovePredictor {
+    companion object {
+        const val STOP_SNAP_TOLERANCE: Double = 2.0
+        const val STOP_GRACE_DURATION: Double = 0.40
+        const val BLOCKED_TICK_THRESHOLD: Int = 10
+    }
+
     var isInitialized: Boolean = false
         private set
     var x: Double = 0.0
@@ -497,6 +503,8 @@ class RaidLocalMovePredictor {
     private var serverZ: Double = 0.0
     private var lastServerMoveAt: Double = 0.0
     private var lastServerIngestAt: Double = 0.0
+    private var lastServerTick: Int? = null
+    private var unchangedServerTicks: Int = 0
     private var stoppedMovingAt: Double = 0.0
     private var wasMoving: Boolean = false
     private var lastMotion: RaidSmoothedMotion = RaidSmoothedMotion(0.0, 0.0, RaidLocomotion.still, 0.0)
@@ -508,11 +516,13 @@ class RaidLocalMovePredictor {
         wasMoving = false
         lastServerMoveAt = 0.0
         lastServerIngestAt = 0.0
+        lastServerTick = null
+        unchangedServerTicks = 0
         stoppedMovingAt = 0.0
         lastMotion = RaidSmoothedMotion(0.0, 0.0, RaidLocomotion.still, 0.0)
     }
 
-    fun ingestServer(serverX: Double, serverZ: Double, movementLocked: Boolean, now: Double) {
+    fun ingestServer(serverX: Double, serverZ: Double, movementLocked: Boolean, now: Double, tick: Int? = null) {
         if (!isInitialized) {
             this.x = serverX
             this.z = serverZ
@@ -520,20 +530,32 @@ class RaidLocalMovePredictor {
             this.serverZ = serverZ
             this.lastServerMoveAt = now
             this.lastServerIngestAt = now
+            this.lastServerTick = tick
+            this.unchangedServerTicks = 0
             this.isInitialized = true
             this.lastMotion = RaidSmoothedMotion(serverX, serverZ, RaidLocomotion.still, 0.0)
             return
         }
+        // Ignore duplicate UI state emissions of the same server tick so stale snapshots
+        // never poison lastServerIngestAt or trigger false server-blocked stalls.
+        if (tick != null && tick == lastServerTick && !movementLocked) {
+            return
+        }
         val moved = hypot(serverX - this.serverX, serverZ - this.serverZ)
+        lastServerTick = tick
         lastServerIngestAt = now
         if (moved > 1e-4) {
             lastServerMoveAt = now
+            unchangedServerTicks = 0
+        } else {
+            unchangedServerTicks += 1
         }
         this.serverX = serverX
         this.serverZ = serverZ
         if (movementLocked || hypot(serverX - x, serverZ - z) >= 20.0) {
             x = serverX
             z = serverZ
+            unchangedServerTicks = 0
             lastMotion = lastMotion.copy(x = x, z = z)
         }
     }
@@ -565,6 +587,9 @@ class RaidLocalMovePredictor {
         val clampedDt = dt.coerceIn(0.0, 0.1)
         val mag = hypot(moveX, moveZ)
         if (mag > 0.05) {
+            if (!wasMoving) {
+                unchangedServerTicks = 0
+            }
             wasMoving = true
             val stepX = moveX * RaidMath.walkSpeed * clampedDt
             val stepZ = moveZ * RaidMath.walkSpeed * clampedDt
@@ -599,8 +624,8 @@ class RaidLocalMovePredictor {
                 x -= perpX * alphaPerp
                 z -= perpZ * alphaPerp
 
-                val receivingTicks = (now - lastServerIngestAt) < 0.25
-                val serverBlocked = receivingTicks && (now - lastServerMoveAt) > 0.25
+                val receivingTicks = (now - lastServerIngestAt) < 0.35
+                val serverBlocked = receivingTicks && unchangedServerTicks >= BLOCKED_TICK_THRESHOLD
                 val maxLead = if (serverBlocked) 0.0 else 6.0
                 if (along > maxLead) {
                     val excess = along - maxLead
@@ -632,17 +657,15 @@ class RaidLocalMovePredictor {
             stoppedMovingAt = now
         }
         val distToServer = hypot(serverX - x, serverZ - z)
-        // Brief grace window while server processes our stop message and catches up to our stop point.
-        val serverCatchingUp = (now - stoppedMovingAt) < 0.25 && (now - lastServerMoveAt) < 0.10 && distToServer < 4.5
-        if (!serverCatchingUp) {
-            if (distToServer < 0.02) {
-                x = serverX
-                z = serverZ
-            } else if (clampedDt > 0.0) {
-                val alpha = 1.0 - kotlin.math.exp(-clampedDt / 0.10)
-                x += (serverX - x) * alpha
-                z += (serverZ - z) * alpha
-            }
+        // Hold the local stop position while our stop message is in flight, and keep it when
+        // the settled server position is within tolerance so stopping never snaps backward.
+        val inStopGrace = (now - stoppedMovingAt) < STOP_GRACE_DURATION && distToServer < 6.0
+        if (!inStopGrace && distToServer > STOP_SNAP_TOLERANCE && clampedDt > 0.0) {
+            val excess = distToServer - STOP_SNAP_TOLERANCE
+            val alpha = 1.0 - kotlin.math.exp(-clampedDt / 0.35)
+            val pull = excess * alpha
+            x += ((serverX - x) / distToServer) * pull
+            z += ((serverZ - z) / distToServer) * pull
         }
         lastMotion = RaidSmoothedMotion(x, z, RaidLocomotion.still, 0.0)
         return lastMotion

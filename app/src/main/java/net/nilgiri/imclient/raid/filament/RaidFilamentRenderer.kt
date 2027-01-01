@@ -441,7 +441,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
         val interpolate = state.mode == RaidPlayMode.live
         val isLocalLive = interpolate && entity.id == world.selfId
         val motion = if (isLocalLive) {
-            localPredictor.ingestServer(entity.x, entity.z, entity.movementLocked, nowSec)
+            localPredictor.ingestServer(entity.x, entity.z, entity.movementLocked, nowSec, tick = world.tick)
             localPredictor.currentMotion
         } else {
             motionSmoother.ingest(entity.id, entity.x, entity.z, entity.facing, nowSec, tickInterval, interpolate)
