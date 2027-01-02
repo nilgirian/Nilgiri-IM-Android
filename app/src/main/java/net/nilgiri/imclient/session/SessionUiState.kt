@@ -18,7 +18,31 @@ enum class Screen {
 }
 
 /** One batch of `+87 XP!` / `LEVEL!` overlays, in transcript order. iOS `ProgressPulse`. */
-data class ProgressPulse(val id: Int, val messages: List<String>)
+data class ProgressPulse(
+    val id: Int,
+    val messages: List<String>,
+    /** Recent batches, oldest first, retained across coalesced UI updates. */
+    val history: List<Event> = emptyList(),
+) {
+    data class Event(val id: Int, val messages: List<String>)
+
+    fun messagesToShow(seen: Int): List<String> {
+        if (id <= seen) return emptyList()
+        if (history.isEmpty()) return messages
+        return history.filter { it.id > seen }.flatMap { it.messages }
+    }
+
+    companion object {
+        const val HISTORY_LIMIT = 32
+
+        fun appending(id: Int, messages: List<String>, previous: ProgressPulse?): ProgressPulse =
+            ProgressPulse(
+                id,
+                messages,
+                (previous?.history.orEmpty() + Event(id, messages)).takeLast(HISTORY_LIMIT),
+            )
+    }
+}
 
 /** Default status line, as in `IMSession.status`. */
 const val DEFAULT_STATUS = "Parked on the IM server when this app is in the background."

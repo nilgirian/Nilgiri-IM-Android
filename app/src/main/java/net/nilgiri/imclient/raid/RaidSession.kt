@@ -1007,7 +1007,7 @@ class RaidSession(
                 progressPulse = if (awards.isEmpty()) {
                     it.progressPulse
                 } else {
-                    ProgressPulse((it.progressPulse?.id ?: 0) + 1, awards)
+                    ProgressPulse.appending((it.progressPulse?.id ?: 0) + 1, awards, it.progressPulse)
                 },
             )
         }

@@ -106,11 +106,12 @@ fun PlayFlashOverlay(
 
     LaunchedEffect(progressPulse?.id) {
         val pulse = progressPulse ?: return@LaunchedEffect
-        if (pulse.id == seenPulse) return@LaunchedEffect
+        if (pulse.id <= seenPulse) return@LaunchedEffect
+        val messages = pulse.messagesToShow(seenPulse)
         seenPulse = pulse.id
         if (holdDeathBanner) stack = stack.beginDeath()
         val now = awardClockMs()
-        pulse.messages.forEach { stack = stack.add(it, now) }
+        messages.forEach { stack = stack.add(it, now) }
     }
     // Awards that arrived before the primary award had its minimum time wait
     // in the queue and take the center slot in order once it has.

@@ -3210,7 +3210,7 @@ class ImSessionManager(
         val notices = liveProgress.toList()
         liveProgress.clear()
         progressSerial += 1
-        ui { copy(progressPulse = ProgressPulse(progressSerial, notices)) }
+        ui { copy(progressPulse = ProgressPulse.appending(progressSerial, notices, progressPulse)) }
     }
 
     /**
