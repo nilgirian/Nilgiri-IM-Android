@@ -36,6 +36,7 @@ class RaidFilamentView(
         renderer.onTapEntity = { session.tapEntity(it) }
         renderer.localMoveProvider = { Triple(session.liveMoveX, session.liveMoveZ, session.liveFacing) }
         session.localStopPositionProvider = { renderer.localPredictedPosition }
+        session.deathClipProgressProvider = { renderer.localDeathClipProgress }
         renderer.attach(surface)
         // Only handle pointers that land on the 3D viewport. Returning true still
         // keeps this view as the target for those pointers, but Compose overlays

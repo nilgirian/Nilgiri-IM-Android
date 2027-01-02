@@ -174,6 +174,8 @@ data class RaidEventMessage(
     @SerialName("source_id") val sourceId: String? = null,
     @SerialName("target_id") val targetId: String? = null,
     @SerialName("player_id") val playerId: String? = null,
+    /** "death" events name the fallen entity here. */
+    @SerialName("entity_id") val entityId: String? = null,
     val spell: String? = null,
     val radius: Double? = null,
     @SerialName("hit_ids") val hitIds: List<String>? = null,

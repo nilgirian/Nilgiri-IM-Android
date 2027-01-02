@@ -12,6 +12,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -158,6 +163,20 @@ class RaidSession(
     var onDismiss: (() -> Unit)? = null
     /** Predicted local-player position, attached to the stop move so the server can settle where the client stopped. */
     var localStopPositionProvider: (() -> Pair<Double, Double>?)? = null
+    /** Death clip progress of the local model, read from the loaded clip by the renderer. */
+    var deathClipProgressProvider: (() -> RaidDeathClipProgress?)? = null
+    /** The local player died in this live raid (death event, dead flag, own corpse, or death line). */
+    var localPlayerDied = false
+        private set
+    /** The raid screen is being held open after the local player's death. */
+    var deathExitPending = false
+        private set
+    private var deathExitFuture: ScheduledFuture<*>? = null
+    private var deathExitRecheck: ScheduledFuture<*>? = null
+    private var deathExitStartedAt = 0.0
+    private var deathExitScheduledDelay = 0.0
+    private var lastSelfSnapshot: RaidEntity? = null
+    private var deathBannerShownInRaid = false
 
     private val logOwner = Any()
     private var logRaidId: String? = null
@@ -228,6 +247,10 @@ class RaidSession(
         val resolvedRaidId = (raidId ?: snapshot.liveRaidId).trim().ifEmpty { null }
         val resolvedPlayerId = (playerId ?: snapshot.livePlayerId).trim().ifEmpty { null }
         sandbox = null
+        cancelDeathExit()
+        localPlayerDied = false
+        lastSelfSnapshot = null
+        deathBannerShownInRaid = false
         attachLog(resolvedRaidId)
         awaitingRaidInit = true
         _state.update {
@@ -245,13 +268,23 @@ class RaidSession(
         val client = RaidWebSocketClient()
         client.onStatus = { line -> receiveSocketStatus(line) }
         client.onClosed = { reason ->
+          if (socket === client) {
             awaitingRaidInit = false
             _state.update { it.copy(status = "Disconnected", connectionStatus = null) }
             appendLog(reason)
-            if (autoLive) {
+            if (autoLive && !_state.value.ended) {
+                _state.update { it.copy(ended = true) }
+                if (localPlayerDied) {
+                    beginDeathExit()
+                } else {
+                    stopLive()
+                    onDismiss?.invoke()
+                }
+            } else if (autoLive && !deathExitPending) {
                 stopLive()
                 onDismiss?.invoke()
             }
+          }
         }
         client.onInbound = { inbound ->
             scope.launch { handle(inbound) }
@@ -279,6 +312,7 @@ class RaidSession(
     }
 
     fun shutdown() {
+        cancelDeathExit()
         loopJob?.cancel()
         loopJob = null
         stopLive()
@@ -286,6 +320,7 @@ class RaidSession(
     }
 
     fun setPadMove(padX: Double, padY: Double) {
+        if (deathExitPending) return
         this.padX = padX
         this.padY = padY
         if (_state.value.cameraOrbitActive || controlsIdle) {
@@ -294,6 +329,7 @@ class RaidSession(
     }
 
     fun setStrafe(strafe: Double) {
+        if (deathExitPending) return
         this.strafe = RaidMath.clamp(strafe, -1.0, 1.0)
         applyControls(0.0)
     }
@@ -416,6 +452,7 @@ class RaidSession(
     }
 
     fun tapEntity(id: String) {
+        if (deathExitPending) return
         if (_state.value.mode == RaidPlayMode.sandbox) {
             sandbox?.tap(id, nowSeconds())
             pullSandbox()
@@ -440,6 +477,7 @@ class RaidSession(
     }
 
     fun command(raw: String) {
+        if (deathExitPending) return
         val text = raw.trim()
         if (text.isEmpty()) return
         if (_state.value.mode == RaidPlayMode.sandbox) {
@@ -501,6 +539,128 @@ class RaidSession(
         onDismiss?.invoke()
     }
 
+    // Death exit delay
+
+    /**
+     * Holds the raid screen after the local player's death until the death
+     * animation has finished plus one second (at most six seconds), then
+     * returns to chat. The socket is already closed; only the visuals stay.
+     */
+    private fun beginDeathExit() {
+        if (deathExitPending) return
+        deathExitPending = true
+        deathExitStartedAt = nowSeconds()
+        _state.update { it.copy(ended = true) }
+        freezeInputForDeath()
+        keepLocalBodyForDeath()
+        showDeathBannerIfNeeded()
+        stopLive()
+        scheduleDeathExit()
+        // The model starts its death clip on the next rendered frame; re-time once it is known.
+        deathExitRecheck = deathExitScheduler.schedule({
+            if (deathExitPending) scheduleDeathExit()
+        }, 250, TimeUnit.MILLISECONDS)
+    }
+
+    private fun scheduleDeathExit() {
+        if (!deathExitPending) return
+        val progress = deathClipProgressProvider?.invoke()
+        val delaySeconds = RaidDeathExit.delay(progress?.duration, progress?.elapsed ?: 0.0)
+        val elapsedSinceDeath = (nowSeconds() - deathExitStartedAt).coerceAtLeast(0.0)
+        // Never stay longer than the cap measured from the death itself.
+        val target = minOf(elapsedSinceDeath + delaySeconds, RaidDeathExit.MAXIMUM_DELAY)
+        if (deathExitFuture != null && target <= deathExitScheduledDelay + 0.05) return
+        deathExitFuture?.cancel(false)
+        deathExitScheduledDelay = target
+        val wait = (target - elapsedSinceDeath).coerceAtLeast(0.0)
+        deathExitFuture = deathExitScheduler.schedule({
+            runOnMain {
+                if (deathExitPending) {
+                    deathExitPending = false
+                    deathExitFuture = null
+                    dismiss()
+                }
+            }
+        }, (wait * 1000).toLong(), TimeUnit.MILLISECONDS)
+    }
+
+    /** Runs [block] on the main thread (directly when already there or when no main looper exists, as in unit tests). */
+    private fun runOnMain(block: () -> Unit) {
+        val main = try {
+            Looper.getMainLooper()
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (main == null || Looper.myLooper() === main) {
+            block()
+        } else {
+            Handler(main).post(block)
+        }
+    }
+
+    private fun cancelDeathExit() {
+        deathExitFuture?.cancel(false)
+        deathExitFuture = null
+        deathExitRecheck?.cancel(false)
+        deathExitRecheck = null
+        deathExitPending = false
+        deathExitScheduledDelay = 0.0
+    }
+
+    private fun freezeInputForDeath() {
+        padX = 0.0
+        padY = 0.0
+        strafe = 0.0
+        setMove(0.0, 0.0)
+    }
+
+    /**
+     * Puts the local body back in the scene as a dead player when the server
+     * already removed it (a death while others still live replaces it with a
+     * corpse), so the death animation plays on the local model.
+     */
+    private fun keepLocalBodyForDeath() {
+        val world = _state.value.world
+        val selfId = world.selfId
+        if (selfId.isEmpty()) return
+        val player = world.selfPlayer
+        if (player != null) {
+            val dead = if (!player.isDead || player.animState != RaidAnimState.death) {
+                player.copy(flags = (player.flags + RaidFlag.dead).distinct(), animState = RaidAnimState.death)
+            } else {
+                player
+            }
+            lastSelfSnapshot = dead
+            if (dead !== player) _state.update { it.copy(world = it.world.replace(dead)) }
+            return
+        }
+        val snapshot = lastSelfSnapshot ?: return
+        val body = snapshot.copy(
+            flags = (snapshot.flags + RaidFlag.dead).distinct(),
+            animState = RaidAnimState.death,
+        )
+        val corpseId = "corpse-$selfId"
+        _state.update {
+            val entities = it.world.entities.filter { e -> e.id != corpseId } + body
+            it.copy(world = it.world.copy(entities = entities))
+        }
+        lastSelfSnapshot = body
+    }
+
+    private fun noteLocalDeathIfNeeded() {
+        if (_state.value.mode != RaidPlayMode.live) return
+        val player = _state.value.world.selfPlayer ?: return
+        if (player.isDead || player.animState == RaidAnimState.death) localPlayerDied = true
+    }
+
+    /** Shows the red banner once for this death, unless the raid log already did. */
+    private fun showDeathBannerIfNeeded() {
+        if (deathBannerShownInRaid) return
+        deathBannerShownInRaid = true
+        RaidBannerLedger.shared.raidShows("Sorry, you are dead.")
+        _state.update { it.copy(deathBannerId = it.deathBannerId + 1) }
+    }
+
     private fun handle(inbound: RaidInbound) {
         when (inbound) {
             is RaidInbound.RaidInit -> {
@@ -522,6 +682,10 @@ class RaidSession(
                     entities = entities,
                 )
                 steerFacing = world.selfPlayer?.facing ?: 0.0
+                world.selfPlayer?.let { player ->
+                    lastSelfSnapshot = player
+                    if (player.isDead || player.animState == RaidAnimState.death) localPlayerDied = true
+                }
                 _state.update { it.copy(world = world, status = "Live · room ${message.roomId}") }
                 awaitingRaidInit = false
                 _state.update { it.copy(connectionStatus = null) }
@@ -542,15 +706,30 @@ class RaidSession(
                 _state.update { it.copy(world = it.world.copy(tick = inbound.message.tick)) }
                 mergeTick(inbound.message.entities.map { it.asEntity() }, nowSeconds())
             }
-            is RaidInbound.Event -> handleEvent(inbound.message)
+            is RaidInbound.Event -> {
+                val event = inbound.message
+                // The raid service names the fallen entity; the local player's death
+                // holds the raid screen open when the raid ends right after.
+                if (event.kind == "death" && _state.value.mode == RaidPlayMode.live &&
+                    event.entityId != null && event.entityId == _state.value.world.selfId
+                ) {
+                    localPlayerDied = true
+                }
+                handleEvent(event)
+            }
             is RaidInbound.Text -> inbound.message.lines.forEach(::appendLog)
             is RaidInbound.RaidEnd -> {
                 _state.update { it.copy(ended = true, status = "Raid ended", connectionStatus = null) }
                 appendLog("Raid ended (${inbound.message.reason}).")
                 awaitingRaidInit = false
                 logStore.clear(logOwner)
-                stopLive()
-                onDismiss?.invoke()
+                noteLocalDeathIfNeeded()
+                if (localPlayerDied && _state.value.mode == RaidPlayMode.live) {
+                    beginDeathExit()
+                } else {
+                    stopLive()
+                    onDismiss?.invoke()
+                }
             }
             is RaidInbound.Pong -> Unit
             is RaidInbound.CombatResult -> {
@@ -615,6 +794,18 @@ class RaidSession(
         }
         world = noteLiveAttacks(world, previous, previousSelfHp, now).expireAttackFlashes(now)
         _state.update { it.copy(world = world) }
+        if (_state.value.mode == RaidPlayMode.live) {
+            val selfId = world.selfId
+            val player = world.selfPlayer
+            if (player != null) {
+                lastSelfSnapshot = player
+                if (player.isDead || player.animState == RaidAnimState.death) localPlayerDied = true
+            } else if (world.entities.any { it.id == "corpse-$selfId" }) {
+                // A dead player who is removed while others live leaves their own corpse behind.
+                localPlayerDied = true
+            }
+            if (deathExitPending) keepLocalBodyForDeath()
+        }
     }
 
     private fun noteLiveAttacks(
@@ -792,8 +983,17 @@ class RaidSession(
         val awards = ArrayList<String>()
         var deaths = 0
         for (part in parts) {
+            if (_state.value.mode == RaidPlayMode.live && RaidDeathExit.isLocalDeathLine(part)) {
+                localPlayerDied = true
+            }
             for (banner in RaidBannerLedger.shared.raidShows(part)) {
-                if (banner == "YOU ARE DEAD!") deaths++ else awards.add(banner)
+                if (banner == "YOU ARE DEAD!") {
+                    if (deathExitPending && deathBannerShownInRaid) continue
+                    deathBannerShownInRaid = true
+                    deaths++
+                } else {
+                    awards.add(banner)
+                }
             }
         }
         if (deaths == 0 && awards.isEmpty()) return
@@ -836,4 +1036,9 @@ class RaidSession(
     }
 
     private fun nowSeconds(): Double = System.currentTimeMillis() / 1000.0
+}
+
+/** Timer for the post-death hold; independent of the main dispatcher. */
+private val deathExitScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+    Thread(runnable, "raid-death-exit").apply { isDaemon = true }
 }

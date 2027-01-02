@@ -25,6 +25,8 @@ import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
 import net.nilgiri.imclient.raid.RaidCameraMode
+import net.nilgiri.imclient.raid.RaidClipAction
+import net.nilgiri.imclient.raid.RaidDeathClipProgress
 import net.nilgiri.imclient.raid.RaidPlayMode
 import net.nilgiri.imclient.raid.RaidCharacterAnimator
 import net.nilgiri.imclient.raid.RaidEntityMotionSmoother
@@ -78,6 +80,26 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     private val materialInstances = RaidMaterialInstanceLedger<MaterialInstance>()
     private var destroyed = false
     private val entities = mutableMapOf<String, EntityVisual>()
+
+    /**
+     * Death clip progress of the local player's model (or their corpse), from the loaded clip.
+     * Null when the local model is missing or not playing a death clip.
+     */
+    val localDeathClipProgress: RaidDeathClipProgress?
+        get() {
+            val selfId = lastSelfId ?: return null
+            for (id in listOf(selfId, "corpse-$selfId")) {
+                val visual = entities[id] ?: continue
+                val animator = visual.animator
+                if (animator.action != RaidClipAction.death) continue
+                val character = visual.character ?: continue
+                val duration = character.clipDuration[animator.clip] ?: continue
+                if (duration <= 0f) continue
+                return RaidDeathClipProgress(duration.toDouble(), animator.currentTime.toDouble())
+            }
+            return null
+        }
+    private var lastSelfId: String? = null
     private val motionSmoother = RaidEntityMotionSmoother()
     private val localPredictor = RaidLocalMovePredictor()
     var localMoveProvider: (() -> Triple<Double, Double, Double>)? = null
@@ -205,6 +227,7 @@ class RaidFilamentRenderer(private val context: Context) : Choreographer.FrameCa
     fun apply(state: RaidUiState) {
         latest = state
         val world = state.world
+        lastSelfId = world.selfId
         if (world.map.length != mapLength || world.map.width != mapWidth || floorEntity == 0) {
             rebuildMap(world)
         }

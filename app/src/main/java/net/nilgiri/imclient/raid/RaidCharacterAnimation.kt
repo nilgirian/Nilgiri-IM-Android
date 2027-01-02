@@ -144,6 +144,8 @@ class RaidCharacterAnimator(private val random: Random = Random.Default) {
     var clip: String = RaidClipAction.idle.variants.first()
         private set
     private var time = 0f
+    /** Seconds into the current clip. */
+    val currentTime: Float get() = time
     private var previousClip: String? = null
     private var previousTime = 0f
     private var fade = 1f
