@@ -187,7 +187,7 @@ class RaidDeathExitTest {
                         opacity.set(0f)
                     },
                 )
-                stack = stack.endDeath()
+                stack = stack.endDeath(0L)
             }
         }
         session.onDismiss = {
@@ -205,7 +205,7 @@ class RaidDeathExitTest {
             send(session, """{"type":"raid_end","reason":"wipe"}""")
             assertTrue(session.state.value.holdsDeathBanner)
             play()
-            stack = stack.add("+10 XP!")
+            stack = stack.add("+10 XP!", 0L)
 
             // Past the normal 3 s hold and 0.8 s fade, still before dismissal at 4.5 s.
             repeat(8) {

@@ -38,6 +38,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.key
+import androidx.compose.runtime.withFrameNanos
+import android.os.SystemClock
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -89,7 +91,7 @@ fun PlayFlashOverlay(
         if (wasHoldingDeath) {
             wasHoldingDeath = false
             death.snapTo(0f)
-            stack = stack.endDeath()
+            stack = stack.endDeath(awardClockMs())
         }
         if (deathBannerId == seenDeath || deathBannerId <= 0) return@LaunchedEffect
         seenDeath = deathBannerId
@@ -99,7 +101,7 @@ fun PlayFlashOverlay(
             show = { death.snapTo(1f) },
             fade = { death.animateTo(0f, tween(FLASH_FADE_MS, easing = LinearOutSlowInEasing)) },
         )
-        stack = stack.endDeath()
+        stack = stack.endDeath(awardClockMs())
     }
 
     LaunchedEffect(progressPulse?.id) {
@@ -107,7 +109,17 @@ fun PlayFlashOverlay(
         if (pulse.id == seenPulse) return@LaunchedEffect
         seenPulse = pulse.id
         if (holdDeathBanner) stack = stack.beginDeath()
-        pulse.messages.forEach { stack = stack.add(it) }
+        val now = awardClockMs()
+        pulse.messages.forEach { stack = stack.add(it, now) }
+    }
+    // Awards that arrived before the primary award had its minimum time wait
+    // in the queue and take the center slot in order once it has.
+    LaunchedEffect(stack.queued.isNotEmpty(), stack.primarySinceMs, stack.deathActive, stack.entries.size) {
+        while (true) {
+            val wait = stack.timeUntilPromotionMs(awardClockMs()) ?: break
+            if (wait > 0) delay(wait)
+            stack = stack.promoteQueued(awardClockMs())
+        }
     }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -149,18 +161,26 @@ internal suspend fun playDeathBanner(
     fade()
 }
 
+/** Monotonic clock for award timing. */
+private fun awardClockMs(): Long = SystemClock.elapsedRealtime()
+
 @Composable
 private fun StackedAwardText(entry: AwardBanner, fontSize: TextUnit) {
     val lift = remember { Animatable(0f) }
     val opacity = remember { Animatable(1f) }
+    val bornLifted = remember { entry.lift > 0 }
     LaunchedEffect(entry.lift) {
         if (entry.lift > 0) {
+            // Created already pushed (should not happen with the minimum primary
+            // time): draw it fully visible for one frame before moving and fading.
+            if (bornLifted && lift.value == 0f) withFrameNanos { }
             lift.animateTo(entry.lift.toFloat(), tween(AwardStack.STACK_MS, easing = LinearOutSlowInEasing))
         }
     }
     val rising = entry.lift > 0
     LaunchedEffect(entry.fading, rising) {
         if (entry.fading) {
+            if (bornLifted && opacity.value == 1f && lift.value == 0f) withFrameNanos { }
             val duration = if (rising) AwardStack.STACK_MS else FLASH_FADE_MS
             opacity.animateTo(0f, tween(duration, easing = LinearOutSlowInEasing))
         }
