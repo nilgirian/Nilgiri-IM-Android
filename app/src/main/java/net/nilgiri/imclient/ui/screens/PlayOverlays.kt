@@ -37,7 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.channels.Channel
+import androidx.compose.runtime.key
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.nilgiri.imclient.data.game.RoomExitListing
@@ -54,9 +55,9 @@ private const val FLASH_FADE_MS = 800
 private const val DEATH_HOLD_MS = FLASH_HOLD_MS + 1_000L
 
 /**
- * `YOU ARE DEAD!` (red) and `+87 XP!` / `LEVEL!` (yellow) over the
- * transcript, a third of the way down. Port of iOS `DeathFlash` /
- * `AwardFlash`: awards queue and play one at a time; neither takes taps.
+ * YOU ARE DEAD! (red) and +87 XP! / LEVEL! (yellow) over the
+ * transcript or raid, a third of the way down. Port of iOS AwardStack:
+ * a newer award pushes the visible ones up while they fade; neither takes taps.
  * Ids seen when this screen appears are not replayed.
  */
 @Composable
@@ -66,32 +67,24 @@ fun PlayFlashOverlay(
     modifier: Modifier = Modifier,
 ) {
     val death = remember { Animatable(0f) }
+    var stack by remember { mutableStateOf(AwardStack()) }
     var seenDeath by remember { mutableIntStateOf(deathBannerId) }
+    var seenPulse by remember { mutableIntStateOf(progressPulse?.id ?: 0) }
     LaunchedEffect(deathBannerId) {
         if (deathBannerId == seenDeath || deathBannerId <= 0) return@LaunchedEffect
         seenDeath = deathBannerId
+        stack = stack.beginDeath()
         death.snapTo(1f)
         delay(DEATH_HOLD_MS)
         death.animateTo(0f, tween(FLASH_FADE_MS, easing = LinearOutSlowInEasing))
+        stack = stack.endDeath()
     }
 
-    val awards = remember { Channel<String>(Channel.UNLIMITED) }
-    val award = remember { Animatable(0f) }
-    var awardText by remember { mutableStateOf("") }
-    var seenPulse by remember { mutableIntStateOf(progressPulse?.id ?: 0) }
     LaunchedEffect(progressPulse?.id) {
         val pulse = progressPulse ?: return@LaunchedEffect
         if (pulse.id == seenPulse) return@LaunchedEffect
         seenPulse = pulse.id
-        pulse.messages.forEach { awards.trySend(it) }
-    }
-    LaunchedEffect(awards) {
-        for (message in awards) {
-            awardText = message
-            award.snapTo(1f)
-            delay(FLASH_HOLD_MS)
-            award.animateTo(0f, tween(FLASH_FADE_MS, easing = LinearOutSlowInEasing))
-        }
+        pulse.messages.forEach { stack = stack.add(it) }
     }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -100,10 +93,49 @@ fun PlayFlashOverlay(
         if (death.value > 0.01f) {
             FlashText("YOU ARE DEAD!", Color.Red.copy(alpha = 0.7f).matrix(), fontSize, death.value, maxLines = 3)
         }
-        if (award.value > 0.01f && awardText.isNotEmpty()) {
-            FlashText(awardText, Color.Yellow.copy(alpha = 0.7f).matrix(), fontSize, award.value, maxLines = 1)
+        stack.entries.forEach { entry ->
+            key(entry.id) {
+                LaunchedEffect(entry.id, entry.lift) {
+                    if (entry.lift == 0) {
+                        delay(FLASH_HOLD_MS)
+                        stack = stack.beginFade(entry.id)
+                        delay(FLASH_FADE_MS.toLong())
+                    } else {
+                        delay(AwardStack.STACK_MS.toLong())
+                    }
+                    stack = stack.remove(entry.id)
+                }
+                StackedAwardText(entry, fontSize)
+            }
         }
     }
+}
+
+@Composable
+private fun StackedAwardText(entry: AwardBanner, fontSize: TextUnit) {
+    val lift = remember { Animatable(0f) }
+    val opacity = remember { Animatable(1f) }
+    LaunchedEffect(entry.lift) {
+        if (entry.lift > 0) {
+            lift.animateTo(entry.lift.toFloat(), tween(AwardStack.STACK_MS, easing = LinearOutSlowInEasing))
+        }
+    }
+    val rising = entry.lift > 0
+    LaunchedEffect(entry.fading, rising) {
+        if (entry.fading) {
+            val duration = if (rising) AwardStack.STACK_MS else FLASH_FADE_MS
+            opacity.animateTo(0f, tween(duration, easing = LinearOutSlowInEasing))
+        }
+    }
+    val stepPx = with(LocalDensity.current) { (fontSize * 1.2f).toPx() }
+    FlashText(
+        entry.message,
+        Color.Yellow.copy(alpha = 0.7f).matrix(),
+        fontSize,
+        opacity.value,
+        maxLines = 1,
+        offsetY = -lift.value * stepPx,
+    )
 }
 
 @Composable
@@ -113,6 +145,7 @@ private fun FlashText(
     fontSize: TextUnit,
     opacity: Float,
     maxLines: Int,
+    offsetY: Float = 0f,
 ) {
     Text(
         text = text,
@@ -134,7 +167,7 @@ private fun FlashText(
                 val height = if (constraints.hasBoundedHeight) constraints.maxHeight else placeable.height
                 layout(constraints.maxWidth, height) {
                     val y = (height / 3 - placeable.height / 2).coerceAtLeast(0)
-                    placeable.place((constraints.maxWidth - placeable.width) / 2, y)
+                    placeable.place((constraints.maxWidth - placeable.width) / 2, y + offsetY.roundToInt())
                 }
             },
     )
