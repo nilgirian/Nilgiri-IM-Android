@@ -63,6 +63,8 @@ data class RaidUiState(
     val ended: Boolean = false,
     /** Nilgiri-Raid #26: increments when a death line reaches the raid log. */
     val deathBannerId: Int = 0,
+    /** Keeps the red death banner fully visible through the deferred exit and closing transition. */
+    val holdsDeathBanner: Boolean = false,
     /** Nilgiri-Raid #26: +N XP! / LEVEL! batches from new raid log lines. */
     val progressPulse: ProgressPulse? = null,
 )
@@ -218,6 +220,7 @@ class RaidSession(
                 logLines = engine.log.takeLast(MAX_LOG_LINES),
                 mode = RaidPlayMode.sandbox,
                 ended = false,
+                holdsDeathBanner = false,
                 connectionStatus = null,
                 status = "Sandbox · Room 1202",
             )
@@ -248,6 +251,7 @@ class RaidSession(
         val resolvedPlayerId = (playerId ?: snapshot.livePlayerId).trim().ifEmpty { null }
         sandbox = null
         cancelDeathExit()
+        _state.update { it.copy(holdsDeathBanner = false) }
         localPlayerDied = false
         lastSelfSnapshot = null
         deathBannerShownInRaid = false
@@ -550,7 +554,7 @@ class RaidSession(
         if (deathExitPending) return
         deathExitPending = true
         deathExitStartedAt = nowSeconds()
-        _state.update { it.copy(ended = true) }
+        _state.update { it.copy(ended = true, holdsDeathBanner = true) }
         freezeInputForDeath()
         keepLocalBodyForDeath()
         showDeathBannerIfNeeded()

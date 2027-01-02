@@ -193,6 +193,7 @@ fun RaidScreen(
         PlayFlashOverlay(
             deathBannerId = state.deathBannerId,
             progressPulse = state.progressPulse,
+            holdDeathBanner = state.holdsDeathBanner,
         )
 
         ActionSlotsDrawer(

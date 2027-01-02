@@ -1,4 +1,6 @@
 package net.nilgiri.imclient.raid
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,6 +161,76 @@ class RaidDeathExitTest {
         assertEquals(1, session.state.value.deathBannerId)
         send(session, """{"type":"text","lines":["Sorry, you are dead."]}""")
         assertEquals(1, session.state.value.deathBannerId)
+        session.shutdown()
+    }
+
+    @Test
+    fun deathBannerStaysFullyVisibleUntilDismissal() = kotlinx.coroutines.runBlocking {
+        val session = makeSession()
+        val opacity = java.util.concurrent.atomic.AtomicReference(0f)
+        val fades = java.util.concurrent.atomic.AtomicInteger(0)
+        val visibleAtDismissal = java.util.concurrent.atomic.AtomicBoolean(false)
+        val dismissed = java.util.concurrent.CountDownLatch(1)
+        var stack = net.nilgiri.imclient.ui.screens.AwardStack()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        var banner: kotlinx.coroutines.Job? = null
+        fun play() {
+            banner?.cancel()
+            val hold = session.state.value.holdsDeathBanner
+            stack = stack.beginDeath()
+            banner = scope.launch {
+                net.nilgiri.imclient.ui.screens.playDeathBanner(
+                    hold = hold,
+                    show = { opacity.set(1f) },
+                    fade = {
+                        fades.incrementAndGet()
+                        opacity.set(0f)
+                    },
+                )
+                stack = stack.endDeath()
+            }
+        }
+        session.onDismiss = {
+            visibleAtDismissal.set(session.state.value.holdsDeathBanner && opacity.get() == 1f)
+            banner?.cancel()
+            dismissed.countDown()
+        }
+        try {
+            session.deathClipProgressProvider = { RaidDeathClipProgress(3.5, 0.0) }
+            // The banner starts with normal timing before the raid ends.
+            send(session, """{"type":"text","lines":["Sorry, you are dead."]}""")
+            assertFalse(session.state.value.holdsDeathBanner)
+            play()
+            Thread.sleep(100)
+            send(session, """{"type":"raid_end","reason":"wipe"}""")
+            assertTrue(session.state.value.holdsDeathBanner)
+            play()
+            stack = stack.add("+10 XP!")
+
+            // Past the normal 3 s hold and 0.8 s fade, still before dismissal at 4.5 s.
+            repeat(8) {
+                Thread.sleep(500)
+                assertEquals(1L, dismissed.count)
+                assertTrue(session.state.value.holdsDeathBanner)
+                assertEquals(1f, opacity.get(), 0f)
+                assertEquals(0, fades.get())
+                assertTrue(stack.deathActive)
+                assertTrue(stack.entries.isEmpty())
+                assertEquals(listOf("+10 XP!"), stack.waiting)
+            }
+            assertTrue(dismissed.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue("banner is still fully visible when the raid closes", visibleAtDismissal.get())
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            session.shutdown()
+        }
+    }
+
+    @Test
+    fun leavingAliveDoesNotHoldDeathBanner() {
+        val session = makeSession()
+        send(session, """{"type":"raid_end","reason":"left"}""")
+        assertFalse(session.state.value.holdsDeathBanner)
         session.shutdown()
     }
 }

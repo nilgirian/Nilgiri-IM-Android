@@ -65,18 +65,40 @@ fun PlayFlashOverlay(
     deathBannerId: Int,
     progressPulse: ProgressPulse?,
     modifier: Modifier = Modifier,
+    holdDeathBanner: Boolean = false,
 ) {
     val death = remember { Animatable(0f) }
     var stack by remember { mutableStateOf(AwardStack()) }
     var seenDeath by remember { mutableIntStateOf(deathBannerId) }
     var seenPulse by remember { mutableIntStateOf(progressPulse?.id ?: 0) }
-    LaunchedEffect(deathBannerId) {
+    var wasHoldingDeath by remember { mutableStateOf(false) }
+    LaunchedEffect(deathBannerId, holdDeathBanner) {
+        if (holdDeathBanner) {
+            // Raid death exit: keep the banner fully visible, and awards waiting,
+            // until the raid screen closes.
+            wasHoldingDeath = true
+            seenDeath = maxOf(seenDeath, deathBannerId)
+            stack = stack.beginDeath()
+            playDeathBanner(
+                hold = true,
+                show = { death.snapTo(1f) },
+                fade = { death.animateTo(0f, tween(FLASH_FADE_MS, easing = LinearOutSlowInEasing)) },
+            )
+            return@LaunchedEffect
+        }
+        if (wasHoldingDeath) {
+            wasHoldingDeath = false
+            death.snapTo(0f)
+            stack = stack.endDeath()
+        }
         if (deathBannerId == seenDeath || deathBannerId <= 0) return@LaunchedEffect
         seenDeath = deathBannerId
         stack = stack.beginDeath()
-        death.snapTo(1f)
-        delay(DEATH_HOLD_MS)
-        death.animateTo(0f, tween(FLASH_FADE_MS, easing = LinearOutSlowInEasing))
+        playDeathBanner(
+            hold = false,
+            show = { death.snapTo(1f) },
+            fade = { death.animateTo(0f, tween(FLASH_FADE_MS, easing = LinearOutSlowInEasing)) },
+        )
         stack = stack.endDeath()
     }
 
@@ -84,14 +106,16 @@ fun PlayFlashOverlay(
         val pulse = progressPulse ?: return@LaunchedEffect
         if (pulse.id == seenPulse) return@LaunchedEffect
         seenPulse = pulse.id
+        if (holdDeathBanner) stack = stack.beginDeath()
         pulse.messages.forEach { stack = stack.add(it) }
     }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val sizeDp = (maxOf(72f, minOf(maxWidth.value, maxHeight.value) * 0.28f) * 0.75f)
         val fontSize = with(LocalDensity.current) { sizeDp.dp.toSp() }
-        if (death.value > 0.01f) {
-            FlashText("YOU ARE DEAD!", Color.Red.copy(alpha = 0.7f).matrix(), fontSize, death.value, maxLines = 3)
+        val deathOpacity = if (holdDeathBanner) 1f else death.value
+        if (deathOpacity > 0.01f) {
+            FlashText("YOU ARE DEAD!", Color.Red.copy(alpha = 0.7f).matrix(), fontSize, deathOpacity, maxLines = 3)
         }
         stack.entries.forEach { entry ->
             key(entry.id) {
@@ -109,6 +133,20 @@ fun PlayFlashOverlay(
             }
         }
     }
+}
+
+/** Shared timing: normal hold and fade, or full opacity with no fade until cancelled (raid death exit). */
+internal suspend fun playDeathBanner(
+    hold: Boolean,
+    show: suspend () -> Unit,
+    fade: suspend () -> Unit,
+) {
+    show()
+    if (hold) {
+        kotlinx.coroutines.awaitCancellation()
+    }
+    delay(DEATH_HOLD_MS)
+    fade()
 }
 
 @Composable
